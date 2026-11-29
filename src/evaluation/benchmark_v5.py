@@ -15,10 +15,8 @@ from src.identity.manager_v5 import IdentityManagerV5
 from src.identity.manager_v51 import IdentityManagerV51
 from src.evaluation.metrics import evaluate_mot, evaluate_mot_collection
 from src.evaluation.target_metrics import evaluate_target_centric, aggregate_target_centric
-from src.reid.osnet_embedder import OSNetEmbedder
-from src.reid.crop_quality import score_person_crop_quality
+from src.evaluation.inference_cache import frame_range, load_or_build
 from src.reid.model_config import checkpoint_hint
-from src.runtime.person_pipeline import extract_tracks
 from .benchmark_common import get_fps, sha256_file, write_mot_row
 
 LOG = logging.getLogger("jetbot-mot17")
@@ -52,8 +50,14 @@ def run_v5_ablation_sequence(
     save_video: bool = False,
     experiment_name: str = "v5",
     quality_aware: bool = False,
+    half: str | None = None,
+    cache_root: Path = Path("outputs/cache"),
+    use_cache: bool = True,
 ) -> dict:
     """Run requested V5/V5.1 ablations on one shared detector/tracker pass.
+
+    half: None = whole sequence, "first"/"second" = that half only (tracker restarted, GT restricted).
+    Detector/tracker/Re-ID output comes from src.evaluation.inference_cache (built on first use).
 
     Every strategy receives exactly the same ByteTrack detections and Re-ID
     embeddings in each frame, controlling inference variability in the ablation.
@@ -68,6 +72,9 @@ def run_v5_ablation_sequence(
         raise FileNotFoundError(f"Không tìm thấy ảnh trong: {image_dir}")
     if max_frames is not None:
         frame_paths = frame_paths[:max_frames]
+    lo, hi = frame_range(len(frame_paths), half)
+    if hi <= lo:
+        raise ValueError(f"No frames in {half} half of {seq_name}")
 
     first = cv2.imread(str(frame_paths[0]))
     if first is None:
@@ -85,13 +92,6 @@ def run_v5_ablation_sequence(
             f"Thiếu checkpoint Person Re-ID: {checkpoint_path}. "
             "Chạy: " + checkpoint_hint(str(reid_cfg["model_name"]))
         )
-    embedder = OSNetEmbedder(
-        model_name=reid_cfg["model_name"],
-        model_path=checkpoint_path,
-        require_checkpoint=True,
-        device=reid_cfg.get("device", cfg["reid"].get("device", "cuda")),
-        image_size=tuple(reid_cfg.get("image_size", [256, 128])),
-    )
     checkpoint_sha256 = sha256_file(checkpoint_path)
     import torch
     runtime_info = {
@@ -99,13 +99,6 @@ def run_v5_ablation_sequence(
         "cuda_available": bool(torch.cuda.is_available()),
         "cuda_device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU",
     }
-
-    try:
-        from ultralytics import YOLO
-    except ImportError as exc:
-        raise RuntimeError("Thiếu Ultralytics. Cài bằng: python -m pip install ultralytics") from exc
-    model = YOLO(detector_cfg["weights"])
-    tracker_yaml = str(Path(detector_cfg["tracker"]).resolve())
 
     identity_cfg = dict(cfg["identity"]["v5"])
     if quality_aware:
@@ -154,69 +147,34 @@ def run_v5_ablation_sequence(
                     raise RuntimeError(f"Không tạo được video: {video_path}")
                 handles[strategy]["video"] = writer
 
-        started = time.perf_counter()
+        interval = max(1, int(reid_cfg.get("embedding_interval", 3)))
+        cache_meta, cached_frames = load_or_build(
+            frame_paths, seq_name, cfg, cache_root, lo, hi,
+            min_box_height=float(manager_cfg.get("min_box_height", 28)),
+            min_embedding_confidence=float(manager_cfg.get("min_embedding_confidence", 0.35)),
+            device=str(reid_cfg.get("device", "cuda")), use_cache=use_cache,
+        )
+        LOG.info("%s/%s frames %d-%d: %s %s", experiment_name, seq_name, lo + 1, hi,
+                 "cache hit" if cache_meta["cached"] else "built", cache_meta["path"])
         processed = 0
         last_processed_frame = None
-        for path in frame_paths:
-            frame_id = int(path.stem)
-            frame = cv2.imread(str(path))
-            if frame is None:
-                LOG.warning("Bỏ qua frame không đọc được: %s", path)
-                continue
+        for frame_id, cached in cached_frames.items():
             last_processed_frame = frame_id
-
-            result = model.track(
-                source=frame,
-                persist=True,
-                tracker=tracker_yaml,
-                classes=detector_cfg["classes"],
-                conf=float(detector_cfg["confidence"]),
-                iou=float(detector_cfg["iou"]),
-                imgsz=int(detector_cfg["image_size"]),
-                device=detector_cfg["device"],
-                verbose=False,
-            )[0]
-            detections = extract_tracks(result)
-
+            frame = cv2.imread(str(image_dir / f"{frame_id:06d}.jpg")) if save_video else None
+            detections = [{"track_id": c["track_id"], "bbox": c["bbox"], "confidence": c["confidence"]}
+                          for c in cached]
+            # Same cadence as live inference: new tracks always, known tracks every `interval` frames.
             embeddings = {}
-            crop_quality_by_track = {}
-            if detections:
-                crops, crop_track_ids, crop_detections = [], [], []
-                interval = max(1, int(reid_cfg.get("embedding_interval", 3)))
-                min_h = float(manager_cfg.get("min_box_height", 28))
-                min_conf = float(manager_cfg.get("min_embedding_confidence", 0.35))
-                for det in detections:
-                    track_id = det["track_id"]
-                    should_embed = (
-                        frame_id % interval == 0
-                        or any(not manager.has_track(track_id) for manager in managers.values())
-                    )
-                    if not should_embed:
-                        continue
-                    x1, y1, x2, y2 = [int(round(v)) for v in det["bbox"]]
-                    x1, y1 = max(0, x1), max(0, y1)
-                    x2, y2 = min(width, x2), min(height, y2)
-                    if (y2 - y1) < min_h or float(det["confidence"]) < min_conf:
-                        continue
-                    crop = frame[y1:y2, x1:x2]
-                    if crop.size:
-                        crops.append(crop)
-                        crop_track_ids.append(track_id)
-                        crop_detections.append(det)
-                if crops:
-                    feats = embedder(crops)
-                    for crop, det, tid, feat in zip(crops, crop_detections, crop_track_ids, feats):
-                        embeddings[tid] = feat
-                        if quality_aware:
-                            quality = score_person_crop_quality(
-                                crop, det["bbox"], frame.shape, det.get("confidence", 1.0)
-                            )
-                            crop_quality_by_track[int(tid)] = quality
+            for det, c in zip(detections, cached):
+                track_id = det["track_id"]
+                if "embedding" not in c or not (
+                    frame_id % interval == 0
+                    or any(not manager.has_track(track_id) for manager in managers.values())
+                ):
+                    continue
+                embeddings[track_id] = c["embedding"]
                 if quality_aware:
-                    for det in detections:
-                        quality = crop_quality_by_track.get(int(det["track_id"]))
-                        if quality is not None:
-                            det["crop_quality"] = quality["score"]
+                    det["crop_quality"] = c["crop_quality"]
 
             for strategy, manager in managers.items():
                 assignments = manager.update(frame_id, detections, embeddings)
@@ -252,10 +210,8 @@ def run_v5_ablation_sequence(
                     item["video"].write(annotated)
 
             processed += 1
-            if processed % 200 == 0:
-                LOG.info("%s/%s: %d/%d frames (shared inference)", experiment_name, seq_name, processed, len(frame_paths))
 
-        elapsed = time.perf_counter() - started
+        elapsed = float(cache_meta["build_seconds"])  # inference time when the cache was built
         for item in handles.values():
             if item["video"] is not None:
                 item["video"].release()
@@ -271,6 +227,7 @@ def run_v5_ablation_sequence(
                 out_dir / "target_results.txt",
                 out_dir / "track_results.txt",
                 max_frame=last_processed_frame,
+                min_frame=lo + 1,
             )
         target_metrics = None
         if gt_file.exists():
@@ -282,6 +239,7 @@ def run_v5_ablation_sequence(
                 lost_gap_frames=int(cfg.get("identity", {}).get("v5_1", {}).get("target_lost_gap_frames", 5)),
                 max_reacquisition_frames=int(cfg.get("identity", {}).get("v5_1", {}).get("target_max_reacquisition_frames", 90)),
                 max_frame=last_processed_frame,
+                min_frame=lo + 1,
                 include_target_details=True,
             )
         summary = {
@@ -289,10 +247,13 @@ def run_v5_ablation_sequence(
             "mode": experiment_name,
             "ablation": strategy,
             "frames_processed": processed,
+            "first_frame_id": lo + 1,
             "last_frame_id": last_processed_frame,
+            "half": half,
+            "inference_cache": cache_meta["path"],
             "elapsed_seconds_shared": round(elapsed, 3),
             "shared_pipeline_fps": round(processed / elapsed, 3) if elapsed > 0 else None,
-            "fps_scope": "All selected ablation managers share one detector/tracker/Re-ID inference pass.",
+            "fps_scope": "Detector + tracker + Re-ID of every eligible box, measured when the inference cache was built.",
             "video": str(out_dir / "annotated.mp4") if save_video else None,
             "metrics": metric_result,
             "identity_diagnostics": manager.diagnostics(),
@@ -332,12 +293,15 @@ def run_v5_experiment(
     save_video: bool = False,
     experiment_name: str = "v5",
     quality_aware: bool = False,
+    half: str | None = None,
+    use_cache: bool = True,
 ) -> dict:
     per_strategy = {strategy: [] for strategy in strategies}
     for seq_dir in sequences:
         sequence_result = run_v5_ablation_sequence(
             seq_dir, cfg, output_root, strategies, max_frames=max_frames, save_video=save_video,
             experiment_name=experiment_name, quality_aware=quality_aware,
+            half=half, use_cache=use_cache,
         )
         for strategy in strategies:
             per_strategy[strategy].append(sequence_result[strategy])
@@ -356,6 +320,7 @@ def run_v5_experiment(
                 "target_result_path": out_dir / "target_results.txt",
                 "raw_result_path": out_dir / "track_results.txt",
                 "max_frame": max_frame,
+                "min_frame": item.get("first_frame_id"),
             })
         aggregate_by_strategy[strategy] = {
             "macro_mean": _macro_metrics(sequence_rows),

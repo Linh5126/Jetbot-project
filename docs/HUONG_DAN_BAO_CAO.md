@@ -1,30 +1,42 @@
-# Hướng dẫn viết báo cáo tiến độ đồ án (CS532 · JetBot bám theo người)
+# Hướng dẫn viết báo cáo đồ án (CS532 · JetBot bám theo người)
 
 File này dành cho người viết báo cáo. Nó gồm:
 - khung 6 phần và số trang mỗi phần;
-- nội dung cần có trong từng phần;
-- **số liệu đã kiểm chứng**, kèm nguồn (file log hoặc lệnh để tái lập).
+- nội dung cần có trong từng phần, kèm hình nên chèn;
+- **số liệu đã kiểm chứng**, kèm nguồn (file kết quả hoặc lệnh để tái lập).
 
 Quy tắc:
 - Số nào không có nguồn thì không ghi.
 - `[ĐIỀN]` là thông tin chưa có, nhóm tự bổ sung.
 - **Phạm vi đồ án là bám theo người.** Tránh vật cản không thuộc phạm vi, không viết vào báo cáo.
+- Số MOT17 dùng để kết luận lấy ở **nửa sau** của mỗi chuỗi (mục 4.1). Số cả chuỗi chỉ dùng cho bảng chọn cấu hình cũ.
 
 ## 0. Yêu cầu hình thức
 
 - Báo cáo nhóm, 10–15 trang, đúng 6 phần, kèm video demo.
 - Trang bìa ghi: trường/khoa, môn CS532, tên đề tài, GVHD `[ĐIỀN]`, thành viên + MSSV `[ĐIỀN]`, ngày nộp.
-- Hình và bảng đánh số, chú thích nguồn (tên file log, ngày đo).
-- Mốc thời gian lấy từ git log và log chạy: 16/11, 17/11, 23/11, 25/11, 27/11/2026.
+- Hình và bảng đánh số, chú thích nguồn (tên file kết quả, ngày đo).
+- Mốc thời gian lấy từ git log và log chạy: 16/11, 17/11, 23/11, 25/11, 27/11, 28/11, 29/11/2026.
 
 | Phần | Số trang |
 |---|---|
 | 1. Mô tả đề tài & mục tiêu | 1–1,5 |
 | 2. Kiến thức / công nghệ | 2,5–3 |
-| 3. Tiến độ giữa kì | 1,5–2 |
+| 3. Tiến độ | 1,5–2 |
 | 4. Kết quả thực nghiệm | 3–4 |
 | 5. Tối ưu & triển khai thiết bị thật | 2–2,5 |
 | 6. Kế hoạch giai đoạn sau | 1 |
+
+### Hình có sẵn để chèn
+
+Tạo lại bằng `python scripts/make_readme_figures.py`. Ảnh lấy từ MOT17, giấy phép CC BY-NC-SA 3.0: chú thích nguồn dưới mỗi hình.
+
+| File | Nội dung | Chèn ở |
+|---|---|---|
+| `docs/figures/hero.jpg` | MOT17-10: người được chọn (khung xanh, Guard cho chạy) giữa nhiều người khác | Phần 1 |
+| `docs/figures/detector-compare.jpg` | Cùng frame MOT17-04: YOLO26s gốc thấy 24/50 người, bản fine-tune thấy 41/50 | Mục 4.1c |
+| `docs/figures/guard-example.jpg` | 3 khung MOT17-10: Guard chạy, Guard dừng khi bị che, ByteTrack nhảy sang người khác nhưng xe vẫn dừng | Mục 4.1b |
+| `docs/media/demo_frame_470.jpg`, `demo_frame_760.jpg` | Video thật từ camera xe, Guard cũ và mới | Mục 4.4. **Làm mờ người lạ trước khi chèn** |
 
 ---
 
@@ -35,7 +47,7 @@ Quy tắc:
 Không chắc chắn thì robot dừng.
 
 **Ba phần của đồ án** (xem `README.md`):
-1. Nghiên cứu: đánh giá tracking + Re-ID trên MOT17 (V1–V5.1).
+1. Nghiên cứu: đánh giá tracking + Re-ID trên MOT17 (V1–V5.1), đo quyết định của Identity Guard, fine-tune detector trên CrowdHuman.
 2. Bám người với AI trên PC: ảnh từ xe gửi về PC qua WiFi.
 3. Bám người với AI chạy ngay trên Nano, không cần PC.
 
@@ -48,7 +60,7 @@ Không chắc chắn thì robot dừng.
 
 **Giới hạn:** chạy trong nhà. Xe chậm hơn người đi bộ (~0,29 m/s). Không làm tránh vật cản.
 
-Hình gợi ý: sơ đồ khối camera → YOLO → ByteTrack → OSNet → Identity Guard → controller → driver → động cơ.
+Hình gợi ý: `docs/figures/hero.jpg`, kèm sơ đồ khối camera → YOLO → ByteTrack → OSNet → Identity Guard → controller → driver → động cơ (nhóm tự vẽ).
 
 ---
 
@@ -58,7 +70,7 @@ Mỗi dòng viết khoảng 1 đoạn: là gì, vì sao chọn, dùng ở file n
 
 | Thành phần | Công nghệ | File |
 |---|---|---|
-| Phát hiện người | YOLO26s (PC; trước 28/11 là YOLOv8s), YOLOv8n-pose (Nano: box + 17 keypoint) | `configs/jetbot.yaml` (`pc.detector_weights`, `onboard.yolo_engine`) |
+| Phát hiện người | YOLO26s (PC; trước 28/11 là YOLOv8s), bản fine-tune CrowdHuman cho benchmark; YOLOv8n-pose (Nano: box + 17 keypoint) | `configs/jetbot.yaml` (`pc.detector_weights`, `onboard.yolo_engine`), `scripts/train_crowdhuman.py` |
 | Tracking | ByteTrack: ghép cả box điểm thấp, `track_buffer 60` | `configs/bytetrack_custom.yaml`, `onboard/bytetrack.py` |
 | Re-ID | OSNet-x0.5 pretrained MSMT17, vector 512 chiều, cosine distance | `src/reid/` |
 | Danh tính (nghiên cứu) | V5 Adaptive Fusion (ngoại hình + chuyển động); V5.1 gallery theo chất lượng crop | `src/identity/manager_v5.py`, `manager_v51.py` |
@@ -69,23 +81,26 @@ Mỗi dòng viết khoảng 1 đoạn: là gì, vì sao chọn, dùng ở file n
 | Tăng tốc trên Nano | TensorRT 7.1 FP16, input 288×480 | `onboard/models.py`, `onboard/build_engines.sh` |
 | Mô phỏng, phát lại | Mô phỏng vòng kín; phát lại video thật qua toàn bộ pipeline | `scripts/sim_follow.py`, `scripts/replay_log.py` |
 
-Ba ý cần giải thích rõ (hay bị hỏi):
+Bốn ý cần giải thích rõ (hay bị hỏi):
 1. **Vì sao cần Re-ID, không chỉ tracking:** ByteTrack đổi ID khi người bị che hay ra khỏi khung. Re-ID so ngoại hình
-   với ảnh mẫu để nhận lại đúng người.
+   với ảnh mẫu để nhận lại đúng người. Hình `guard-example.jpg` cho thấy đúng tình huống này.
 2. **Cosine distance không phải xác suất.** Ngưỡng chọn từ số đo thật: cùng người trung vị 0,24, người khác 0,59 (log 25/11).
 3. **Fail-closed:** mất bằng chứng thì lệnh chạy bằng 0, không đoán.
+4. **Vì sao fine-tune detector trên CrowdHuman:** COCO gán box cho phần người nhìn thấy, còn MOT17 và CrowdHuman gán box
+   cho cả người, kể cả phần bị che. CrowdHuman có 15 000 ảnh đông người, trung bình khoảng 23 người mỗi ảnh.
 
 Tài liệu tham khảo:
-- YOLOv8 (Ultralytics).
+- YOLOv8, YOLO26 (Ultralytics).
 - ByteTrack (Zhang et al., ECCV 2022).
 - OSNet (Zhou et al., ICCV 2019).
-- MOT17 (MOTChallenge).
+- MOT17 (Milan et al., 2016, MOTChallenge).
+- CrowdHuman (Shao et al., 2018).
 - NVIDIA JetBot (github.com/NVIDIA-AI-IOT/jetbot).
 - TensorRT.
 
 ---
 
-## Phần 3. Tiến độ giữa kì
+## Phần 3. Tiến độ
 
 Bảng mốc:
 
@@ -96,7 +111,8 @@ Bảng mốc:
 | 23/11 | PC điều khiển xe qua WiFi, 14,8 FPS | ghi chú trong `configs/jetbot.yaml` |
 | 25/11 | 4 lần chạy thử trên sàn. Hiệu chỉnh controller và ngưỡng Guard. Pipeline TensorRT trên Nano đạt 14,3 FPS | `outputs/robot_0[1-4].csv`, `outputs/trace_0[1-4].csv` |
 | 27/11 | Engine pose trên Nano, chọn bằng giơ tay, mô phỏng PC, đo tốc độ xe, sửa xe giật, Guard chịu được nghiêng người và ngược sáng, công cụ phát lại log | `logs/pc_20261127_*`, commit `8c828ed` |
-| 28/11 | So sánh model mạnh hơn trên video thật (mục 5.3) | `scripts/replay_log.py` |
+| 28/11 | Benchmark MOT17 với YOLO26s (mục 4.1). Đo Guard trên MOT17 (4.1b). Cache kết quả detector, chia đôi chuỗi. So sánh model trên video thật (5.3) | `outputs/benchmark_yolo26s_1280*/`, `outputs/guard_mot17*.csv` |
+| 29/11 | Fine-tune YOLO26s trên CrowdHuman (20 epoch, 3,95 giờ, GPU 4 GB). Đo lại MOT17 nửa sau (4.1c) | `runs/crowdhuman/yolo26s/`, `outputs/exp_ch_*` |
 
 Đoạn "khó khăn và cách xử lý" (điểm cộng):
 - Xe xoay quá đà (25/11): giảm `turn_to_wheel` 0,4 → 0,25, làm mượt lệnh xoay, phanh tức thì.
@@ -104,6 +120,7 @@ Bảng mốc:
 - Pin yếu (34 %) làm xe "nhích rồi vọt": thêm ramp, giảm tốc gần người, cảnh báo pin < 40 %.
 - Cách chọn "đứng một mình giữa khung" không dùng được ở nơi đông người: đổi sang giơ hai tay.
 - Nghiêng người là mất dấu (27/11): xem mục 4.4.
+- Train detector trên GPU 4 GB (29/11): xem mục 5.4.
 
 Cuối phần: bảng phân công thành viên `[ĐIỀN]`.
 
@@ -113,18 +130,186 @@ Cuối phần: bảng phân công thành viên `[ĐIỀN]`.
 
 Mỗi bảng ghi rõ điều kiện đo.
 
-### 4.1 Benchmark MOT17 `[ĐIỀN]`
+### 4.1 Benchmark MOT17
 
-Máy này chưa có kết quả. Chạy trên máy có dữ liệu MOT17:
+Điều kiện chung:
+- 7 chuỗi MOT17 train, bản FRCNN: 02, 04, 05, 09, 10, 11, 13. Tổng 5 316 frame, có ground truth.
+- ByteTrack, Re-ID OSNet-x0.5 (MSMT17), PC có RTX 3050. Detector ở confidence 0,10, ảnh 1280.
+- Mọi ablation dùng **chung** box và embedding của từng frame; chỉ khác cách ghép danh tính.
+- Số trong bảng là gộp (pooled) cả 7 chuỗi.
+- "Khóa nhầm người" (`locked_id_wrong_person_rate`): tỉ lệ frame mà ID đang khóa nằm trên một người khác.
+  Đây là chỉ số gần nhất với rủi ro robot bám nhầm người.
+- Đây là MOT17 train, không phải điểm chính thức trên test server MOTChallenge.
+
+**Chia đôi mỗi chuỗi** (`--half first` / `--half second`, giống quy trình val-half của ByteTrack): tracker chạy riêng từng nửa,
+ground truth chỉ lấy đúng nửa đó. Quy tắc: **chọn cấu hình trên nửa đầu, báo số trên nửa sau.** Viết rõ quy tắc này
+trong báo cáo, vì nó cho thấy số báo cáo không bị chỉnh theo chính dữ liệu chấm.
+
+**Cache:** lần chạy đầu của một cấu hình detector lưu box và embedding vào `outputs/cache/` (`src/evaluation/inference_cache.py`).
+Các lần sau, V5, V5.1 và `guard_mot17.py` đọc lại cache: khoảng 2 phút thay vì 13 phút, và cho số **giống hệt**
+lần chạy không cache (đã kiểm tra). Đổi detector, ngưỡng, kích thước ảnh hay Re-ID thì cache tự tạo lại.
+
+Lệnh tái lập bảng chính (nửa sau):
 
 ```
 python scripts/validate_dataset.py --strict-seven
-python main.py --mode v5 --all-sequences --ablation all --output-root outputs/benchmark_final
-python main.py --mode v5_1 --all-sequences --ablation all --output-root outputs/benchmark_final
+python main.py --mode v5_1 --all-sequences --ablation all --detector-confidence 0.10 --image-size 1280 --half second --output-root outputs/benchmark_yolo26s_1280_second
+python main.py --mode v5_1 --all-sequences --ablation all --detector-confidence 0.10 --image-size 1280 --half second --weights runs/crowdhuman/yolo26s/weights/best.pt --output-root outputs/exp_ch_second_1280
 ```
 
-Bảng gồm MOTA, IDF1, IDSW cho 4 ablation của V5 (appearance_only, motion_only, fixed_fusion, adaptive_fusion) và V5.1.
-Các tùy chọn Guard mới (27/11) mặc định tắt, nên không ảnh hưởng benchmark.
+Kết quả nằm ở `<output-root>/v5_1/ablation_summary.csv`.
+
+**Bảng 1. Ablation cách ghép danh tính, nửa sau MOT17** (V5.1):
+
+| Detector | Cách ghép danh tính | IDF1 | MOTA | IDSW | Khóa nhầm người |
+|---|---|---|---|---|---|
+| YOLO26s gốc (COCO) | appearance_only (chỉ ngoại hình) | 55,3 % | 39,6 % | 220 | 29,0 % |
+| YOLO26s gốc (COCO) | motion_only (chỉ chuyển động) | 55,6 % | 39,6 % | 201 | 25,8 % |
+| YOLO26s gốc (COCO) | fixed_fusion (trộn trọng số cố định) | 57,3 % | 39,6 % | 226 | 14,7 % |
+| YOLO26s gốc (COCO) | adaptive_fusion (trộn thích nghi) | 57,3 % | 39,6 % | 223 | 15,5 % |
+| YOLO26s + CrowdHuman | appearance_only | 62,7 % | 52,6 % | 262 | 32,2 % |
+| YOLO26s + CrowdHuman | motion_only | 63,6 % | 52,7 % | 234 | 25,8 % |
+| YOLO26s + CrowdHuman | fixed_fusion | 65,5 % | 52,7 % | 256 | 14,3 % |
+| **YOLO26s + CrowdHuman** | **adaptive_fusion** | **65,7 %** | **52,7 %** | 255 | **14,3 %** |
+
+IDF1 / MOTA từng chuỗi, nửa sau (V5.1 adaptive_fusion):
+
+| Detector | 02 | 04 | 05 | 09 | 10 | 11 | 13 |
+|---|---|---|---|---|---|---|---|
+| YOLO26s gốc | 42,4 / 25,5 | 61,4 / 41,3 | 56,1 / 43,9 | 61,6 / 38,1 | 58,5 / 43,9 | 59,3 / 44,6 | 61,1 / 52,2 |
+| YOLO26s + CrowdHuman | 53,9 / 34,7 | 72,4 / 56,7 | 58,1 / 47,8 | 61,5 / 51,5 | 61,8 / 61,5 | 65,8 / 55,9 | 66,4 / 62,4 |
+
+Nhận xét để viết:
+- **Trộn ngoại hình + chuyển động tốt hơn hẳn dùng một nguồn.** Khóa nhầm người giảm khoảng một nửa,
+  từ 26–32 % xuống 14–16 %. Kết quả này lặp lại ở mọi detector và mọi cấu hình đã thử.
+- Giữa fixed và adaptive, chênh lệch dưới 1 điểm. Không đủ để kết luận cách nào hơn. Viết đúng như vậy.
+- MOTA gần như giống nhau trong cùng một detector, vì MOTA chủ yếu phụ thuộc detector.
+- Fine-tune CrowdHuman tăng ở cả 7 chuỗi, trừ MOT17-09 gần như đứng yên (61,6 → 61,5 IDF1, nhưng MOTA 38,1 → 51,5).
+  Tăng mạnh nhất ở chuỗi đông người: 02 (+11,5 IDF1) và 04 (+11,0).
+- IDSW tăng khi detector tốt hơn (223 → 255), vì có thêm người được theo dõi. Chỉ so IDSW giữa các dòng cùng detector.
+- So với các tracker hàng đầu (ByteTrack gốc khoảng MOTA 80, IDF1 77 trên MOT17 test) thì vẫn thấp.
+  Các bài đó train detector lớn hơn (YOLOX-X) trên MOT17 + CrowdHuman + CityPersons + ETHZ, ảnh 1440.
+- Trên robot, ảnh camera chỉ 480×270, nên ảnh 1280 không giúp gì. Robot vẫn chạy detector ở 640.
+
+**Bảng 2. Chọn cấu hình detector, đo trên cả chuỗi** (28/11, trước khi chia đôi; V5.1 adaptive_fusion):
+
+| Detector | Confidence | Kích thước ảnh | IDF1 | MOTA | Khóa nhầm người | FPS |
+|---|---|---|---|---|---|---|
+| YOLOv8n (ban đầu) | 0,35 | 640 | 45,6 % | 32,1 % | 16,7 % | 18,5 |
+| YOLO26s | 0,35 | 640 | 44,9 % | 30,8 % | 19,6 % | 16,2 |
+| YOLOv8n | 0,10 | 640 | 47,4 % | 33,1 % | 16,7 % | 18,7 |
+| YOLO26s | 0,10 | 640 | 46,7 % | 33,7 % | 21,6 % | 16,4 |
+| YOLOv8n | 0,10 | 1280 | 51,9 % | 40,3 % | 20,9 % | 15,5 |
+| **YOLO26s (chọn)** | **0,10** | **1280** | **54,2 %** | **41,9 %** | **17,2 %** | 10,5–12,4 |
+| YOLO26m | 0,10 | 1280 | 54,8 % | 42,5 % | 16,8 % | 7,9 |
+
+Nhận xét:
+- **Chỉ đổi sang model mới thì không đủ.** Ở cấu hình cũ (0,35, 640), YOLO26s còn kém YOLOv8n một chút.
+- **Kích thước ảnh là yếu tố lớn nhất.** Ảnh MOT17 rộng 1920 px; thu về 640 làm mất người nhỏ ở xa.
+  Ở cấu hình cũ, detector bỏ sót khoảng 71 000 lượt người (miss), gấp khoảng 15 lần số phát hiện sai (FP).
+- YOLO26m chỉ hơn YOLO26s 0,6 IDF1 nhưng chậm hơn khoảng 25 %, nên chọn YOLO26s.
+- Bảng này chọn cấu hình trên cả chuỗi, tức có nhìn cả nửa sau. Vì vậy số kết luận lấy ở bảng 1, không lấy ở đây.
+
+### 4.1b Identity Guard trên MOT17
+
+Benchmark ở 4.1 chấm bộ ghép danh tính, không có bước nào được dừng. Robot thì có thêm Identity Guard, được phép dừng.
+Phép đo này chấm đúng quyết định của robot.
+
+Cách đo (`scripts/guard_mot17.py`):
+- Cùng detector với 4.1: confidence 0,10, ảnh 1280.
+- Mỗi người trong ground truth được "chọn" như người dùng bấm chuột, ở frame đầu tiên Guard chấp nhận
+  (box khớp ground truth với IoU ≥ 0,5, crop đủ tốt, không chồng lên người khác).
+- Từ đó đến frame cuối của người đó, mỗi cách bám quyết định có chạy không và chạy theo box nào.
+  Box được chấm với ground truth: đúng người, sai người, hoặc không trùng ai.
+- **Bám nhầm** = frame chạy theo người khác / frame chạy theo một người có trong ground truth.
+- **Độ phủ** = frame chạy đúng người / frame người đó có trong ground truth, kể cả lúc bị che hoàn toàn.
+  Vì vậy không thể đạt 100 %.
+- Ground truth chỉ dùng để chọn và chấm, không đưa vào thuật toán.
+- "Guard như trên xe" dùng đúng `configs/jetbot.yaml`, gồm các tùy chọn 27/11 (mục 4.4).
+
+```
+python scripts/guard_mot17.py --half second
+python scripts/guard_mot17.py --half second --weights runs/crowdhuman/yolo26s/weights/best.pt --csv outputs/guard_mot17_ch_second.csv
+```
+
+**Bảng 3. Bám nhầm / độ phủ, nửa sau MOT17:**
+
+| Detector | Cách bám | Mọi người | Người cao ≥ 1/3 khung |
+|---|---|---|---|
+| YOLO26s gốc (263 người) | Chỉ theo ID ByteTrack | 17,8 % / 47,3 % | 9,0 % / 59,5 % (51 người) |
+| YOLO26s gốc | Theo ID của V5 | 18,0 % / 51,7 % | 8,4 % / 65,4 % |
+| YOLO26s gốc | **Guard như trên xe** | 13,4 % / 35,1 % | **7,4 %** / 38,5 % |
+| YOLO26s + CrowdHuman (252 người) | Chỉ theo ID ByteTrack | 17,3 % / 54,7 % | 15,3 % / 66,6 % (48 người) |
+| YOLO26s + CrowdHuman | Theo ID của V5 | 17,3 % / 59,0 % | 18,6 % / 68,1 % |
+| YOLO26s + CrowdHuman | **Guard như trên xe** | **7,8 %** / 30,5 % | 12,9 % / 19,7 % |
+
+**Bảng 4. Cùng phép đo trên nửa đầu** (để thấy số dao động bao nhiêu):
+
+| Detector | Cách bám | Mọi người | Người cao ≥ 1/3 khung |
+|---|---|---|---|
+| YOLO26s gốc (283 người) | Chỉ theo ID ByteTrack | 21,9 % / 41,9 % | 9,6 % / 64,9 % (30 người) |
+| YOLO26s gốc | Guard như trên xe | 14,4 % / 34,3 % | 2,0 % / 33,8 % |
+| YOLO26s + CrowdHuman (272 người) | Chỉ theo ID ByteTrack | 14,4 % / 55,2 % | 12,0 % / 67,8 % (37 người) |
+| YOLO26s + CrowdHuman | Guard như trên xe | 8,7 % / 30,3 % | 1,7 % / 32,4 % |
+
+Ví dụ minh họa (chèn `docs/figures/guard-example.jpg`): một người ở MOT17-10, nửa sau, detector fine-tune.
+Trong 326 frame người đó có mặt, chỉ theo ID ByteTrack thì chạy đúng 94 frame và **sai 179 frame**;
+Guard chạy đúng 78 frame và **sai 0 frame**. Ba khung: frame 368 (Guard TRACKING), 419 (bị che, LOST, dừng),
+522 (ID ByteTrack đã nằm trên người khác, Guard vẫn dừng).
+
+Nhận xét để viết (viết trung thực, kể cả phần chưa tốt):
+- **Guard giảm bám nhầm ở mọi cấu hình.** Mạnh nhất với detector fine-tune trên mọi người: 17,3 % → 7,8 % ở nửa sau,
+  14,4 % → 8,7 % ở nửa đầu. Kết quả ổn định giữa hai nửa.
+- **Guard không đưa bám nhầm về 0.** Với người rất nhỏ ở xa, crop chỉ vài chục pixel, Re-ID gần như không phân biệt được người.
+- **Cái giá là độ phủ thấp hơn**: Guard dừng khi không chắc, nên chỉ chạy đúng người khoảng 30–35 % số frame,
+  so với 47–55 % của ByteTrack. Đây đúng là đánh đổi của thiết kế fail-closed: dừng thay vì đoán.
+- **Nhóm người cao ≥ 1/3 khung** gần với tầm nhìn của robot nhất, nhưng chỉ có 30–51 người mỗi nửa,
+  nên số dao động mạnh: cùng Guard và detector gốc, nửa đầu 2,0 % và nửa sau 7,4 %. Ghi trong báo cáo là "khoảng 2–7 %, mẫu nhỏ".
+- **Ở nhóm này, detector fine-tune lại kém hơn ở nửa sau** (bám nhầm 12,9 %, độ phủ 19,7 %, so với 7,4 % và 38,5 %).
+  Nửa đầu thì hai detector gần bằng nhau. Nguyên nhân chưa kiểm chứng. Giả thuyết: model train ở ảnh 640 nhưng chạy ở 1280,
+  nên người ở gần trông to hơn mọi thứ model từng thấy lúc train. Đây là lý do robot chưa đổi sang model fine-tune (phần 6).
+- So với mô phỏng (4.5: không có lượt nào bám nhầm): MOT17 khó hơn nhiều, vì đông người, người nhỏ và che nhau liên tục.
+
+Số cũ đo trên cả chuỗi (28/11, YOLO26s gốc, `outputs/guard_mot17.csv`): ByteTrack 22,6 % → Guard như trên xe 15,6 % trên mọi người;
+8,0 % → 2,7 % trên người cao ≥ 1/3 khung (71 người, 43 người trong đó thuộc MOT17-05).
+Chỉ dùng nếu cần so với bản báo cáo trước.
+
+### 4.1c Fine-tune detector trên CrowdHuman (29/11)
+
+Dữ liệu (`python scripts/prepare_crowdhuman.py`):
+- Chỉ lớp người. Dùng box toàn thân `fbox`, kể cả phần bị che, cắt theo mép ảnh; bỏ box `mask` và vùng `ignore`.
+- Train 15 000 ảnh, 339 565 box. Val 4 370 ảnh, 99 481 box.
+- Ảnh thu nhỏ trước, cạnh dài 640 (bằng kích thước train, không mất thông tin).
+- Mỗi epoch đánh giá trên 1 000 ảnh val cố định để chọn `best.pt`; cuối cùng chấm trên đủ 4 370 ảnh.
+- Điều khoản CrowdHuman: chỉ dùng nghiên cứu phi thương mại, không phát tán ảnh. `data/` không đưa lên git.
+
+Train (`python scripts/train_crowdhuman.py`): YOLO26s pretrained COCO, 20 epoch, ảnh 640, batch 8, AMP,
+optimizer AdamW (lr 0,002, Ultralytics tự chọn), tắt mosaic 5 epoch cuối. Chi tiết tối ưu cho GPU 4 GB ở mục 5.4.
+
+| Epoch | 1 | 5 | 10 | 15 | 20 |
+|---|---|---|---|---|---|
+| mAP50 (val 1 000 ảnh) | 0,775 | 0,830 | 0,852 | 0,869 | 0,873 |
+| mAP50-95 (val 1 000 ảnh) | 0,432 | 0,498 | 0,530 | 0,557 | 0,566 |
+
+Kết quả cuối trên đủ 4 370 ảnh val: **mAP50 0,859, mAP50-95 0,553**, precision 0,868, recall 0,760.
+Nguồn: `runs/crowdhuman/yolo26s/results.csv` và log train.
+
+Chọn kích thước ảnh khi chạy trên MOT17, **đo trên nửa đầu** (V5.1 adaptive_fusion):
+
+| Detector | Ảnh | IDF1 | MOTA | Độ phủ tracking | Khóa nhầm người |
+|---|---|---|---|---|---|
+| YOLO26s gốc | 1280 | 57,7 % | 44,0 % | 70,8 % | 16,2 % |
+| **YOLO26s + CrowdHuman** | **1280** | **67,5 %** | **58,1 %** | **78,9 %** | 17,1 % |
+| YOLO26s + CrowdHuman | 640 | 63,8 % | 52,9 % | 74,7 % | 19,8 % |
+
+Chọn 1280. Sau đó mới chạy nửa sau một lần để lấy số ở bảng 1 và bảng 3.
+
+Nhận xét để viết:
+- Val loss giảm đều cả 20 epoch (box loss 1,535 → 1,267), không có dấu hiệu overfit.
+  Từ epoch 17 đến 20, mAP50-95 chỉ tăng 0,005: train thêm không đáng.
+- Val 1 000 ảnh cao hơn val đủ khoảng 1,4 điểm mAP50, nhưng đi cùng xu hướng, nên dùng để chọn checkpoint là hợp lý.
+- Trên MOT17 nửa sau: IDF1 57,3 → 65,7 %, MOTA 39,6 → 52,7 % (bảng 1). Lý do chính: box toàn thân trùng với cách gán nhãn của MOT17.
+- Chèn `docs/figures/detector-compare.jpg` và ghi rõ: frame đó được chọn vì chênh lệch lớn nhất, không phải frame trung bình.
 
 ### 4.2 Chạy thử trên sàn 25/11 (AI trên PC, xe qua WiFi)
 
@@ -177,8 +362,6 @@ Phải ghi rõ: đây là **phát lại offline trên video thật**, chưa ph�
 ### 4.5 Mô phỏng vòng kín
 
 Chạy `python scripts/sim_follow.py`: 8 kịch bản, mỗi kịch bản 48 lượt (24 bộ tham số vật lý × 2 seed).
-
-Các kịch bản:
 
 | Kịch bản | Tình huống |
 |---|---|
@@ -263,12 +446,13 @@ Giới hạn: mô phỏng không có ảnh thật, trượt bánh, pin.
    - Xe khởi động ở SAFE. `Q` / Ctrl+C luôn gửi `/stop`.
 4. **An toàn ở tầng nhận dạng:** Guard fail-closed. Track mới vẫn cần ngưỡng chặt 0,30 và 5 frame xác nhận.
 5. **Tương thích Nano:** Python 3.6, service systemd tự chạy khi bật nguồn, có `--dry-run`.
-6. **Hạ tầng debug:**
+6. **Hạ tầng debug và đo:**
    - Mỗi lần chạy tự ghi log và video.
    - `replay_log.py` phát lại offline, sửa thuật toán mà không cần xe.
-   - 108 unit test.
+   - Cache detector + Re-ID cho benchmark MOT17: đo lại một cấu hình mất khoảng 2 phút thay vì 13 phút.
+   - Unit test chạy bằng `python -m pytest -q`, không cần GPU, xe hay dữ liệu.
 
-### 5.3 Thử model mạnh hơn (28/11)
+### 5.3 Thử model mạnh hơn trên video thật (28/11)
 
 Cách đo: phát lại cùng video thật 27/11, cùng Guard và controller, chỉ đổi model.
 Tái lập: `python scripts/replay_log.py logs/pc_20261127_192720 --weights <model> --reid-model <model>`.
@@ -290,15 +474,38 @@ Nhận xét:
 - Model to hơn (YOLO11m) không hơn YOLO26s.
 - OSNet-x1.0 không tốt hơn: khoảng trống giữa mục tiêu p90 và người khác p5 chỉ còn 0,07, so với 0,14 của x0.5.
   Ngưỡng Guard được chỉnh cho x0.5, nên giữ x0.5.
+- Bản YOLO26s fine-tune CrowdHuman **chưa** đo trên video này (phần 6).
 - Giới hạn: chỉ đo trên **một** video (~1080 frame). Chênh 2 % ≈ 22 frame. Cần đo thêm ở lần thử sàn sau.
 
 Bối cảnh model mới (để viết phần lý thuyết):
 - YOLO26 (Ultralytics, 2025–2026): bản s đạt mAP COCO 48,6, so với YOLO11s 47,0. Trên GPU dùng TensorRT, tốc độ tương đương YOLO11.
-  Một nghiên cứu khác cho thấy ở cỡ n/s, YOLO11 lại tốt hơn trên dữ liệu có người.
 - Re-ID: các model nhẹ mới hơn OSNet (LightMBN, CDNet) chỉ hơn ~1–2 % trên MSMT17, và không có checkpoint sẵn để dùng ngay.
   OSNet vẫn là lựa chọn phổ biến trong tracking.
 - Ràng buộc của Nano: JetPack 4.5 = TensorRT 7.1, Python 3.6. Model có phép tính mới có thể không chuyển sang TensorRT được.
   Muốn đổi model trên Nano phải thử build engine trước.
+
+### 5.4 Train detector trên GPU 4 GB (29/11)
+
+Phần cứng: RTX 3050 Laptop 4 GB VRAM, i5-12500H, 31,6 GB RAM. Các lựa chọn để train nhanh mà kết quả vẫn đúng:
+
+| Vấn đề | Cách làm | Vì sao không làm sai kết quả |
+|---|---|---|
+| VRAM 4 GB chỉ chứa batch 8 | batch 8 + AMP (FP16) | Ultralytics cộng dồn gradient đến batch danh nghĩa 64 (nbs) và chỉnh weight decay theo đó, nên tối ưu tương đương batch 64 |
+| Giải mã JPEG gốc 1000–1500 px là nút cổ chai trên Windows | Thu nhỏ ảnh trước, cạnh dài 640 | Train ở ảnh 640 thì Ultralytics cũng thu về 640; nhãn chuẩn hóa nên không đổi |
+| Đánh giá 4 370 ảnh mỗi epoch tốn thời gian | 1 000 ảnh val cố định mỗi epoch; đủ 4 370 ảnh một lần cuối | Chỉ dùng để chọn `best.pt`; số báo cáo lấy ở lần chấm đủ |
+| GPU chờ dữ liệu | 8 worker đọc dữ liệu | GPU bận 85–99 % khi bật mosaic |
+| Run ngắn 20 epoch | `close_mosaic=5` thay vì mặc định 10 | Mặc định 10 dành cho run 100+ epoch |
+| Ảnh có tới 377 người, quá giới hạn 300 box | Ultralytics tự nâng `max_det` lên 377 (val đủ: 310) | Không bị cắt recall khi chấm |
+
+Dừng và train tiếp an toàn:
+- `python scripts/train_crowdhuman.py --stop` dừng sau khi epoch hiện tại đã lưu. Ctrl+C hay mất điện chỉ mất epoch đang chạy dở.
+- Chạy lại cùng lệnh để train tiếp từ `weights/resume.pt` (giữ optimizer, EMA, lịch learning rate).
+- Lý do cần `resume.pt`: Ultralytics ghi đè `last.pt` tại chỗ và xóa optimizer khỏi `last.pt` / `best.pt` khi kết thúc.
+  Script chép `last.pt` sang `resume.pt` sau mỗi epoch bằng thao tác ghi nguyên tử, nên `resume.pt` luôn còn nguyên vẹn.
+- Đã thử trên một bản train nhỏ: dừng sau epoch 1, chạy lại cùng lệnh thì train tiếp đúng từ epoch 2.
+
+Thời gian thật: 20 epoch trong 3,95 giờ. Phần lớn epoch mất khoảng 6,5 phút (4,8 it/s). Epoch 2, 10 và 13 chậm hơn hẳn
+(1,8 it/s, epoch 2 mất 1 giờ 15 phút), nhiều khả năng do ứng dụng khác dùng GPU cùng lúc. Kết quả không bị ảnh hưởng.
 
 ---
 
@@ -308,10 +515,11 @@ Viết dạng bảng: việc, người phụ trách `[ĐIỀN]`, hạn `[ĐIỀN
 
 1. Đưa bản sửa 27/11 lên Nano, restart service, thử sàn lại.
    Xong khi % frame được bám trên xe thật ≥ 90 %, bằng mức phát lại offline.
-2. Áp dụng model tốt nhất ở mục 5.3 cho chế độ PC. Thử build TensorRT bản tương ứng trên Nano; đổi nếu vẫn ≥ 12 FPS.
-3. Chạy benchmark MOT17 (mục 4.1) cho báo cáo cuối kỳ.
-4. Thêm kịch bản mô phỏng lấy từ log thật (nghiêng người, ngược sáng) để kiểm tra hồi quy.
-5. Xử lý WiFi rớt (log 27/11 có 2 lần ~0,5 s). Xe đã tự dừng; khi demo nên chạy hẳn trên Nano.
+2. Đo YOLO26s fine-tune CrowdHuman trên video thật 27/11 (`replay_log.py --weights runs/crowdhuman/yolo26s/weights/best.pt`).
+   Chỉ đổi model của chế độ PC nếu ≥ 96,9 % frame được bám (mức của YOLO26s gốc, mục 5.3).
+3. Tìm nguyên nhân detector fine-tune kém hơn ở người gần (mục 4.1b): đo nửa sau ở ảnh 960, hoặc train thêm ở ảnh 960–1280.
+4. Thử build TensorRT bản detector tốt nhất trên Nano; đổi nếu vẫn ≥ 12 FPS.
+5. Thêm kịch bản mô phỏng lấy từ log thật (nghiêng người, ngược sáng) để kiểm tra hồi quy.
 6. Quay video demo cuối kỳ từ bên ngoài, làm mờ người lạ.
 7. Hoàn thiện báo cáo cuối kỳ và slide.
 
@@ -322,7 +530,12 @@ Viết dạng bảng: việc, người phụ trách `[ĐIỀN]`, hạn `[ĐIỀN
 ```
 python -m pytest -q
 python scripts/sim_follow.py
-python scripts/replay_log.py logs/pc_20261127_192720 --weights yolov8s.pt
+python scripts/replay_log.py logs/pc_20261127_192720 --weights yolo26s.pt
+python scripts/prepare_crowdhuman.py
+python scripts/train_crowdhuman.py --status
+python main.py --mode v5_1 --all-sequences --ablation all --detector-confidence 0.10 --image-size 1280 --half second --weights runs/crowdhuman/yolo26s/weights/best.pt
+python scripts/guard_mot17.py --half second --weights runs/crowdhuman/yolo26s/weights/best.pt
+python scripts/make_readme_figures.py
 python demo_pc.py --source jetbot --driver jetbot --device cuda:0
 ```
 

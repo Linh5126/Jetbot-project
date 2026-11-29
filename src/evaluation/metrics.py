@@ -115,7 +115,8 @@ def evaluate_mot(
     gt_path,
     target_result_path,
     raw_result_path,
-    max_frame=None
+    max_frame=None,
+    min_frame=None,
 ):
     gt_rows = read_mot_gt(gt_path)
     target_rows = read_mot_result(target_result_path)
@@ -136,6 +137,10 @@ def evaluate_mot(
         raw_rows = [
             r for r in raw_rows if r[0] <= max_frame
         ]
+    if min_frame is not None:  # second half of a split sequence
+        gt_rows = [r for r in gt_rows if r[0] >= int(min_frame)]
+        target_rows = [r for r in target_rows if r[0] >= int(min_frame)]
+        raw_rows = [r for r in raw_rows if r[0] >= int(min_frame)]
 
     if not gt_rows:
         return {
@@ -162,7 +167,7 @@ def evaluate_mot_collection(sequence_records):
     """Compute pooled MOT metrics across sequences with namespaced identities.
 
     sequence_records is an iterable of dictionaries containing:
-      sequence, gt_path, target_result_path, raw_result_path, max_frame(optional).
+      sequence, gt_path, target_result_path, raw_result_path, max_frame and min_frame (optional).
 
     Frame IDs are offset per sequence and object IDs are namespaced per sequence,
     preventing ID collisions between different MOT17 cameras.
@@ -204,6 +209,11 @@ def evaluate_mot_collection(sequence_records):
             gt_rows = [r for r in gt_rows if r[0] <= max_frame]
             target_rows = [r for r in target_rows if r[0] <= max_frame]
             raw_rows = [r for r in raw_rows if r[0] <= max_frame]
+        min_frame = record.get("min_frame")
+        if min_frame is not None:
+            gt_rows = [r for r in gt_rows if r[0] >= int(min_frame)]
+            target_rows = [r for r in target_rows if r[0] >= int(min_frame)]
+            raw_rows = [r for r in raw_rows if r[0] >= int(min_frame)]
 
         gt_by_frame, target_by_frame, raw_by_frame = {}, {}, {}
         for row in gt_rows:

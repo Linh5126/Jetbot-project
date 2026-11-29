@@ -212,6 +212,7 @@ def evaluate_target_centric(
     max_reacquisition_frames: int = 90,
     max_frame: Optional[int] = None,
     include_target_details: bool = True,
+    min_frame: Optional[int] = None,
 ) -> dict:
     if not 0.0 < iou_threshold <= 1.0 or not 0.0 <= min_visibility <= 1.0:
         raise ValueError("IoU threshold phải thuộc (0,1], visibility thuộc [0,1]")
@@ -224,6 +225,11 @@ def evaluate_target_centric(
         gt_by_frame = {f: rows for f, rows in gt_by_frame.items() if f <= max_frame}
         pred_by_frame = {f: rows for f, rows in pred_by_frame.items() if f <= max_frame}
         gt_by_id = {gid: {f: row for f, row in obs.items() if f <= max_frame} for gid, obs in gt_by_id.items()}
+        gt_by_id = {gid: obs for gid, obs in gt_by_id.items() if obs}
+    if min_frame is not None:  # second half of a split sequence
+        gt_by_frame = {f: rows for f, rows in gt_by_frame.items() if f >= min_frame}
+        pred_by_frame = {f: rows for f, rows in pred_by_frame.items() if f >= min_frame}
+        gt_by_id = {gid: {f: row for f, row in obs.items() if f >= min_frame} for gid, obs in gt_by_id.items()}
         gt_by_id = {gid: obs for gid, obs in gt_by_id.items() if obs}
     frames = sorted(set(gt_by_frame) | set(pred_by_frame))
     if not frames:

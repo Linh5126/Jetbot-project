@@ -40,6 +40,14 @@ def main() -> None:
         "--detector-confidence", type=float, default=None,
         help="Override detector.confidence for a controlled low-confidence ByteTrack experiment",
     )
+    parser.add_argument("--image-size", type=int, default=None,
+                        help="Override detector.image_size (MOT17 is 1920x1080: 1280 keeps far pedestrians)")
+    parser.add_argument("--weights", default=None,
+                        help="Override detector.weights, e.g. runs/crowdhuman/yolo26s/weights/best.pt")
+    parser.add_argument("--half", choices=("first", "second"), default=None,
+                        help="V5/V5.1: use only that half of every sequence (tune on first, report on second)")
+    parser.add_argument("--no-cache", action="store_true",
+                        help="V5/V5.1: rerun detector + Re-ID instead of outputs/cache (results are identical)")
     args = parser.parse_args()
 
     if args.max_frames is not None and args.max_frames <= 0:
@@ -50,9 +58,17 @@ def main() -> None:
         if not 0.0 <= args.detector_confidence <= 1.0:
             parser.error("--detector-confidence must be in [0,1]")
         cfg["detector"]["confidence"] = args.detector_confidence
+    if args.weights:
+        cfg["detector"]["weights"] = args.weights
+    if args.image_size is not None:
+        if args.image_size < 32 or args.image_size % 32:
+            parser.error("--image-size must be a positive multiple of 32")
+        cfg["detector"]["image_size"] = args.image_size
     mode = args.mode or cfg["experiment"]["mode"]
     if args.reid_model is not None and mode not in {"v5", "v5_1"}:
         parser.error("--reid-model requires --mode v5 or v5_1")
+    if args.half and mode not in {"v5", "v5_1"}:
+        parser.error("--half requires --mode v5 or v5_1")
     cfg = select_reid_model(cfg, args.reid_model)
 
     root = Path(cfg["dataset"]["root"])
@@ -99,6 +115,8 @@ def main() -> None:
             save_video=args.save_video,
             experiment_name=mode,
             quality_aware=(mode == "v5_1"),
+            half=args.half,
+            use_cache=not args.no_cache,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return

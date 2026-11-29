@@ -23,7 +23,7 @@ def _config() -> dict:
 def test_default_config_is_unchanged():
     base = _config()
     assert select_reid_model(base, None) is base
-    assert base["detector"]["weights"] == "yolov8n.pt"
+    assert base["detector"]["weights"] == "yolo26s.pt"  # 28/11: switched from yolov8n.pt (MOT17 + real-robot replay)
     assert base["reid"]["v5"]["model_name"] == "osnet_x0_5"
 
 

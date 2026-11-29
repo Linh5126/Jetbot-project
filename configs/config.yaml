@@ -9,7 +9,7 @@ dataset:
   fps_fallback: 30
 
 detector:
-  weights: yolov8n.pt
+  weights: yolo26s.pt              # 28/11: was yolov8n.pt (MOT17 results in docs/HUONG_DAN_BAO_CAO.md 4.1)
   tracker: configs/bytetrack_custom.yaml
   confidence: 0.35                 # Historical MOT17 benchmark; demo_pc defaults to 0.10
   iou: 0.50
