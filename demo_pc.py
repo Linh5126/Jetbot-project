@@ -34,12 +34,13 @@ from src.evaluation.follow_trace import FollowTraceWriter, GroundTruthIndex
 from src.runtime.frame_source import build_stream_url, open_source
 from src.runtime.person_pipeline import PersonIdentityPipeline
 from src.runtime.overlay import render_demo_frame
-from src.runtime.dashboard import (DashboardTelemetry, render_dashboard_frame,
+from src.runtime.dashboard import (DashboardTelemetry, MotorTelemetry, render_dashboard_frame,
                                    fit_display_frame, map_display_click)
 from src.identity.manager_v5 import IdentityManagerV5
 from src.reid.model_config import REID_CHECKPOINTS, select_reid_model
 
 LOG = logging.getLogger("jetbot-pc-demo")
+REARM_AFTER_S = 1.0
 
 
 def parse_source(raw: str):
@@ -78,13 +79,14 @@ def run(args) -> None:
     jetbot = args.driver == "jetbot"
     if jetbot:
         base = f"http://{robot_cfg['robot']['host']}:{robot_cfg['robot']['port']}"
-        driver = JetBotHttpDriver(base, DriveConfig(**robot_cfg["drive"]))
+        driver = JetBotHttpDriver(base, DriveConfig(**robot_cfg["drive"]), rearm_after_s=REARM_AFTER_S)
         try:
             LOG.info("JetBot status: %s", driver.preflight())
         except Exception:
             driver.close()
             source.close()
             raise
+        driver.send(MotionCommand(), stop_reason="STARTUP_SAFE")
         # Same controller and settings as on the Nano (onboard/modes.py), checked by scripts/sim_follow.py.
         controller = StagedFollowController(StagedControllerConfig(**robot_cfg["onboard"]["follow"]))
         pc = robot_cfg.get("pc") or {}
@@ -154,11 +156,27 @@ def run(args) -> None:
     dashboard = DashboardTelemetry()
     view_mode = args.dashboard_view
 
+    def disarm(reason: str) -> None:
+        nonlocal armed
+        if armed:
+            armed = False
+            controller.reset()
+            LOG.warning("MOTORS SAFE reason=%s", reason)
+            dashboard.add_event(runtime["frame_id"], "MOTORS SAFE " + reason)
+        driver.send(MotionCommand(), stop_reason=reason)
+
     def click(event, x, y, flags, userdata):
         if event != cv2.EVENT_LBUTTONDOWN:
             return
         # imshow receives a scaled copy; map clicks back to raw camera pixels.
-        cam_x, cam_y = map_display_click(x, y, runtime["display_scale"])
+        frame = runtime["frame"]
+        if frame is None:
+            return
+        point = map_display_click(x, y, runtime["display_scale"],
+                                  dashboard_shape=frame.shape if args.ui == "dashboard" else None)
+        if point is None:
+            return
+        cam_x, cam_y = point
         selected = select_at_point(runtime["detections"], cam_x, cam_y)
         if selected is not None:
             try:
@@ -245,18 +263,57 @@ def run(args) -> None:
         stale_s = robot_cfg["runtime"]["stale_frame_s"] if robot_cfg else 0.35
         lost_since = None
         last_time = time.perf_counter()
+        last_camera_at = time.monotonic()
+        camera_missing = False
+        model_label = args.mode
         processed = 0
         while True:
             frame_start = time.perf_counter()
             packet = source.read(frame_timeout)
+            now = time.monotonic()
+            gate = ""
+            if jetbot and armed:
+                if driver.rearm_required:
+                    gate = "LINK_TIMEOUT"
+                elif source.live and max(
+                    (packet.t_recv if packet else now) - last_camera_at,
+                    now - packet.t_recv if packet else 0.0,
+                ) >= REARM_AFTER_S:
+                    gate = "CAMERA_TIMEOUT"
+                if gate:
+                    disarm(gate)
             if packet is None:
                 if source.ended or not source.live:
                     LOG.info("Video source ended/unavailable; requested STOP")
                     break
-                driver.send(MotionCommand())  # no fresh image -> stop
-                if (cv2.waitKey(1) & 0xFF) in (27, ord("q")):
+                if not camera_missing:
+                    LOG.warning("CAMERA_NO_FRAME frame=%d", processed)
+                    camera_missing = True
+                if jetbot:
+                    driver.send(MotionCommand(), stop_reason="NO_FRAME" if armed else None)
+                else:
+                    driver.send(MotionCommand())
+                runtime["detections"] = []
+                if jetbot and args.ui == "dashboard" and runtime["frame"] is not None:
+                    motor = MotorTelemetry(armed, driver.link_ok, None, driver.last_wheels, "NO_FRAME")
+                    unavailable = render_dashboard_frame(
+                        runtime["frame"], (), runtime["lock_result"], MotionCommand(), model_label,
+                        telemetry=dashboard, view_mode=view_mode, motor=motor,
+                    )
+                    shown, runtime["display_scale"] = fit_display_frame(
+                        unavailable, args.display_width, args.display_height)
+                    cv2.imshow(window, shown)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (27, ord("q")):
                     break
+                if jetbot and armed and key in (ord("m"), 32):
+                    disarm("OPERATOR_STOP")
                 continue
+            if camera_missing:
+                LOG.info("CAMERA_RESUMED frame=%d gap_ms=%.1f", processed + 1,
+                         1000 * (packet.t_recv - last_camera_at))
+                camera_missing = False
+            last_camera_at = packet.t_recv
             frame = packet.frame
             if args.record_raw and raw_writer is None:
                 path = Path(args.record_raw)
@@ -291,7 +348,6 @@ def run(args) -> None:
             command = controller.command(result, frame.shape[1], frame.shape[0])
             # Safety gate; the trace/dashboard below must see the gated command.
             now = time.monotonic()
-            gate = ""
             if source.live:
                 holding = result.state in (FollowState.LOST, FollowState.VERIFYING)
                 lost_since = (lost_since or now) if holding else None
@@ -303,6 +359,16 @@ def run(args) -> None:
                     LOG.info("Target state=%s reason=%s", result.state.value, result.reason)
                 if now - packet.t_recv > stale_s:
                     gate = gate or "STALE_FRAME"
+            if jetbot and armed:
+                if result.state == FollowState.STOPPED:
+                    disarm("LOST_TIMEOUT")
+                    gate = "LOST_TIMEOUT"
+                elif driver.rearm_required:
+                    disarm("LINK_TIMEOUT")
+                    gate = "LINK_TIMEOUT"
+                elif source.live and now - packet.t_recv >= REARM_AFTER_S:
+                    disarm("CAMERA_TIMEOUT")
+                    gate = "CAMERA_TIMEOUT"
             p_blocked = None
             if collision is not None and command.forward > 0:
                 collision.setInput(reid_batch([frame], (224, 224)))
@@ -316,7 +382,11 @@ def run(args) -> None:
                 gate = gate or "SAFE"
             if gate:
                 command = MotionCommand()
-            driver.send(command)
+            if jetbot:
+                reason = gate or result.state.value
+                driver.send(command, stop_reason=reason if armed and command == MotionCommand() else None)
+            else:
+                driver.send(command)
             diagnostics = getattr(lock, "diagnostics", None)
             if trace is not None:
                 trace.write(processed, fps, runtime["session"], runtime["gt_target_id"],
@@ -327,6 +397,8 @@ def run(args) -> None:
                            f"{args.mode} / {cfg['reid']['v5']['model_name']}")
             if args.ui == "dashboard" and args.mode != "baseline":
                 model_label += f" / {args.ablation}"
+            age_ms = 1000 * (time.monotonic() - packet.t_recv)
+            motor = MotorTelemetry(armed, driver.link_ok, age_ms, driver.last_wheels, gate) if jetbot else None
             if args.ui == "dashboard":
                 dashboard.observe(
                     frame_id=processed, result=result, people=len(detections),
@@ -336,7 +408,7 @@ def run(args) -> None:
                     frame, detections, result, command, model_label,
                     diagnostics=diagnostics, telemetry=dashboard,
                     view_mode=view_mode, reference_crop=runtime["reference_crop"],
-                    guard_config=lock.config if guarded else None,
+                    guard_config=lock.config if guarded else None, motor=motor,
                 )
             else:
                 rendered = draw_frame(frame, detections, result, command, model_label, diagnostics)
@@ -351,15 +423,15 @@ def run(args) -> None:
                 writer.write(rendered)
             shown, runtime["display_scale"] = fit_display_frame(
                 rendered, args.display_width, args.display_height)
-            age_ms = 1000 * (time.monotonic() - packet.t_recv)
-            if jetbot:
-                # Drawn on the display copy only: recordings and dashboard stay unchanged.
+            if jetbot and args.ui == "compact":
                 left, right = driver.last_wheels
                 text = (f"{'ARMED' if armed else 'SAFE'} | link {'OK' if driver.link_ok else 'DOWN'} | "
                         f"age {age_ms:.0f} ms | L {left:+.2f} R {right:+.2f} | {gate}")
                 color = (0, 0, 255) if armed else (0, 200, 0)
                 cv2.rectangle(shown, (0, 0), (shown.shape[1], 26), (0, 0, 0), -1)
                 cv2.putText(shown, text, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+            if processed == 1 and args.ui == "dashboard":
+                cv2.resizeWindow(window, shown.shape[1], shown.shape[0])
             cv2.imshow(window, shown)
             if robot_log is not None:
                 wheels = driver.last_wheels if jetbot else ("", "")
@@ -376,11 +448,20 @@ def run(args) -> None:
             if key in (27, ord("q")):
                 break
             if key == ord("m") and jetbot:
-                armed = not armed
-                LOG.warning("MOTORS %s", "ARMED" if armed else "SAFE")
-                dashboard.add_event(processed, "MOTORS ARMED" if armed else "MOTORS SAFE")
-                if not armed:
-                    driver.send(MotionCommand())
+                if armed:
+                    disarm("OPERATOR_DISARM")
+                elif gate in ("LINK_TIMEOUT", "CAMERA_TIMEOUT", "LOST_TIMEOUT"):
+                    LOG.warning("MOTORS SAFE: clear the safety condition before arming")
+                elif source.live and time.monotonic() - packet.t_recv > stale_s:
+                    LOG.warning("MOTORS SAFE: wait for fresh camera frames before arming")
+                elif result.state == FollowState.STOPPED:
+                    LOG.warning("MOTORS SAFE: select a target before arming")
+                elif driver.try_rearm():
+                    armed = True
+                    LOG.warning("MOTORS ARMED")
+                    dashboard.add_event(processed, "MOTORS ARMED")
+                else:
+                    LOG.warning("MOTORS SAFE: wait for the agent connection before arming")
             if key in (9, ord("d")) and args.ui == "dashboard":
                 view_mode = "research" if view_mode == "presentation" else "presentation"
                 dashboard.add_event(processed, "VIEW " + view_mode.upper())
@@ -399,13 +480,17 @@ def run(args) -> None:
                 dashboard.add_event(processed, "RESET")
                 runtime["session"] = runtime["gt_target_id"] = None
                 runtime["pending_event"] = "RESET"
-                armed = armed and not jetbot
-                driver.send(MotionCommand())
+                if jetbot:
+                    disarm("OPERATOR_RESET")
+                else:
+                    driver.send(MotionCommand())
             elif key == 32:
                 lock.stop("Operator emergency stop (reset or click to reselect)")
                 dashboard.add_event(processed, "MANUAL STOP")
-                armed = armed and not jetbot
-                driver.send(MotionCommand())
+                if jetbot:
+                    disarm("OPERATOR_STOP")
+                else:
+                    driver.send(MotionCommand())
         elapsed = time.perf_counter() - last_time
         LOG.info("Frames: %d, mean pipeline FPS: %.1f, last command: %s",
                  processed, processed / elapsed if elapsed else 0, driver.last_command)

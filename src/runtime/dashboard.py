@@ -1,9 +1,4 @@
-"""Read-only OpenCV dashboard for the PC person-following demo.
-
-The dashboard consumes existing inference/lock/controller outputs. It never
-changes identities, thresholds, command authorization, or the motor driver.
-Camera pixels start at (0, 0), preserving click-to-select coordinates.
-"""
+"""Read-only OpenCV dashboard for the PC person-following demo."""
 from __future__ import annotations
 
 from collections import deque
@@ -16,29 +11,6 @@ import numpy as np
 from src.following.controller import MotionCommand
 from src.following.target_lock import FollowState, LockResult
 from src.runtime.overlay import plan_box_labels, _fit_text
-
-# OpenCV uses BGR throughout.
-SIDEBAR_WIDTH = 446
-MIN_CANVAS_HEIGHT = 720
-BG = (17, 21, 28)
-PANEL = (23, 28, 36)
-CARD = (33, 40, 50)
-HAIR = (61, 70, 82)
-TEXT = (241, 245, 248)
-MUTED = (155, 166, 179)
-GREEN = (121, 214, 128)
-AMBER = (76, 187, 246)
-RED = (97, 99, 242)
-BLUE = (235, 184, 110)
-
-_STATE_COLORS = {
-    FollowState.TRACKING: GREEN,
-    FollowState.REACQUIRED: GREEN,
-    FollowState.LOST: AMBER,
-    FollowState.VERIFYING: BLUE,
-    FollowState.STOPPED: RED,
-    FollowState.IDLE: MUTED,
-}
 
 
 @dataclass
@@ -75,228 +47,182 @@ class DashboardTelemetry:
         return (sum(state not in (FollowState.TRACKING, FollowState.REACQUIRED)
                     for state in active) / len(active)) if active else None
 
+# Screen coordinates for a 16:9 presentation canvas, independent of camera resolution.
+WIDTH, HEIGHT = 1440, 810
+CAMERA = (36, 130, 950, 644)
+SIDE_X, SIDE_RIGHT = 990, 1404
 
-def _rectangle(img, x1, y1, x2, y2, color, *, radius=0, thickness=-1):
-    """Small rounded rectangle; no extra imaging packages needed."""
-    if x2 <= x1 or y2 <= y1:
-        return
-    if radius <= 0 or thickness != -1:
-        cv2.rectangle(img, (x1, y1), (x2, y2), color, thickness, cv2.LINE_AA)
-        return
-    r = min(radius, (x2 - x1) // 2, (y2 - y1) // 2)
-    cv2.rectangle(img, (x1 + r, y1), (x2 - r, y2), color, -1)
-    cv2.rectangle(img, (x1, y1 + r), (x2, y2 - r), color, -1)
-    for cx, cy in ((x1 + r, y1 + r), (x2 - r, y1 + r),
-                   (x1 + r, y2 - r), (x2 - r, y2 - r)):
-        cv2.circle(img, (cx, cy), r, color, -1, cv2.LINE_AA)
-
-
-def _text(img, value, x, y, *, color=TEXT, scale=0.48, thick=1, max_width=400):
-    value = _fit_text(str(value), max_width, scale, thick)
-    cv2.putText(img, value, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX,
-                scale, color, thick, cv2.LINE_AA)
-
-
-def _section(panel, heading, y):
-    _text(panel, heading.upper(), 20, y, color=MUTED, scale=0.41, thick=1)
-    cv2.line(panel, (20, y + 10), (SIDEBAR_WIDTH - 20, y + 10), HAIR, 1)
-
-
-def _pill(panel, text, x, y, color, width=128):
-    _rectangle(panel, x, y, x + width, y + 28, CARD, radius=8)
-    cv2.circle(panel, (x + 13, y + 14), 4, color, -1, cv2.LINE_AA)
-    _text(panel, text, x + 25, y + 19, color=TEXT, scale=0.42, thick=1,
-          max_width=width - 32)
+# OpenCV colors are BGR.
+PAPER = (246, 245, 242)
+WHITE = (255, 255, 255)
+INK = (51, 39, 28)
+MUTED = (106, 91, 74)
+RULE = (222, 216, 207)
+MAT = (44, 34, 25)
+TEAL = (102, 101, 15)
+AMBER = (30, 87, 143)
+RED = (64, 46, 165)
+BLUE = (153, 91, 37)
+ACCENT = (206, 225, 103)
+STATE_COLORS = {
+    FollowState.TRACKING: TEAL, FollowState.REACQUIRED: TEAL,
+    FollowState.LOST: AMBER, FollowState.VERIFYING: BLUE,
+    FollowState.STOPPED: RED, FollowState.IDLE: MUTED,
+}
+STATE_LABELS = {
+    FollowState.TRACKING: "Tracking", FollowState.REACQUIRED: "Target recovered",
+    FollowState.LOST: "Target lost", FollowState.VERIFYING: "Verifying identity",
+    FollowState.STOPPED: "Tracking stopped", FollowState.IDLE: "Awaiting selection",
+}
 
 
-def _meter(panel, x, y, width, ratio, fill):
-    _rectangle(panel, x, y, x + width, y + 7, HAIR, radius=3)
-    if ratio is not None:
-        fill_w = int(round(width * max(0.0, min(1.0, float(ratio)))))
-        if fill_w:
-            _rectangle(panel, x, y, x + max(fill_w, 6), y + 7, fill, radius=3)
+@dataclass(frozen=True)
+class MotorTelemetry:
+    armed: bool
+    link_ok: bool
+    age_ms: float | None
+    wheels: tuple[float, float]
+    gate: str = ""
 
 
-def _image_crop(panel: np.ndarray, crop: np.ndarray | None, x: int, y: int,
-                width: int, height: int) -> None:
-    _rectangle(panel, x, y, x + width, y + height, CARD, radius=7)
-    if crop is None or crop.size == 0:
-        _text(panel, "NO REF", x + 10, y + height // 2, color=MUTED,
-              scale=0.36, max_width=width - 15)
-        return
-    ch, cw = crop.shape[:2]
-    if not ch or not cw:
-        return
-    scale = min((width - 6) / cw, (height - 6) / ch)
-    sw, sh = max(1, int(cw * scale)), max(1, int(ch * scale))
-    small = cv2.resize(crop, (sw, sh), interpolation=cv2.INTER_AREA)
-    xx = x + (width - sw) // 2
-    yy = y + (height - sh) // 2
-    panel[yy:yy + sh, xx:xx + sw] = small
+def _text(img, value, x, y, *, height=15, color=INK, weight=1, width=410):
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = cv2.getFontScaleFromHeight(font, height, weight)
+    label = _fit_text(str(value), width, scale, weight)
+    cv2.putText(img, label, (x, y), font, scale, color, weight, cv2.LINE_AA)
 
 
-def _timeline(panel: np.ndarray, telemetry: DashboardTelemetry, y: int) -> None:
-    _section(panel, "Identity timeline (last 180 frames)", y)
-    x1, width = 20, SIDEBAR_WIDTH - 40
-    _rectangle(panel, x1, y + 24, x1 + width, y + 42, CARD, radius=3)
-    series = list(telemetry.history)
-    if not series:
-        _text(panel, "Waiting for frames", x1, y + 60, color=MUTED, scale=0.38)
-        return
-    for i, state in enumerate(series):
-        left = x1 + int(i * width / len(series))
-        right = x1 + max(1, int((i + 1) * width / len(series)))
-        cv2.rectangle(panel, (left, y + 24), (right, y + 42),
-                      _STATE_COLORS.get(state, MUTED), -1)
-    _text(panel, "TRACKING", x1, y + 63, color=GREEN, scale=0.33)
-    _text(panel, "VERIFY", x1 + 109, y + 63, color=BLUE, scale=0.33)
-    _text(panel, "LOST", x1 + 210, y + 63, color=AMBER, scale=0.33)
-    _text(panel, "STOP", x1 + 301, y + 63, color=RED, scale=0.33)
+def _line(img, x1, x2, y):
+    cv2.line(img, (x1, y), (x2, y), RULE, 1)
 
 
-def _view_camera(canvas, frame, detections, result, *, show_debug=False):
-    height, width = frame.shape[:2]
-    camera = canvas[:height, :width]
-    camera[:] = frame
+def _contain(shape, bounds):
+    h, w = shape[:2]
+    x1, y1, x2, y2 = bounds
+    scale = min((x2 - x1) / w, (y2 - y1) / h)
+    fitted_w, fitted_h = max(1, round(w * scale)), max(1, round(h * scale))
+    return x1 + (x2 - x1 - fitted_w) // 2, y1 + (y2 - y1 - fitted_h) // 2, fitted_w, fitted_h
+
+
+def _camera(canvas, frame, detections, result, research):
+    x1, y1, x2, y2 = CAMERA
+    x, y, width, height = _contain(frame.shape, CAMERA)
+    if width < x2 - x1 or height < y2 - y1:
+        cv2.rectangle(canvas, (x1, y1), (x2 - 1, y2 - 1), MAT, -1)
+    h, w = frame.shape[:2]
+    camera = canvas[y:y + height, x:x + width]
+    interpolation = cv2.INTER_AREA if width < w else cv2.INTER_LINEAR
+    cv2.resize(frame, (width, height), dst=camera, interpolation=interpolation)
     active = result.observation.track_id if result.may_follow else None
-    for det in detections:
-        x1, y1, x2, y2 = [int(round(float(v))) for v in det["bbox"]]
-        chosen = active is not None and det["track_id"] == active
-        cv2.rectangle(camera, (x1, y1), (x2, y2), GREEN if chosen else BLUE,
-                      3 if chosen else 1)
-        if show_debug and chosen:
-            _text(camera, f"conf {det.get('confidence', 0):.2f}", max(x1, 0),
-                  min(height - 8, y2 + 18), color=GREEN, scale=0.42)
-    for entry in plan_box_labels(detections, result.target_id if result.may_follow else None,
+    boxes = [dict(det, bbox=[float(v) * ratio for v, ratio in
+                            zip(det["bbox"], (width / w, height / h) * 2)])
+             for det in detections]
+    for det in sorted(boxes, key=lambda item: item["track_id"] == active):
+        left, top, right, bottom = map(round, det["bbox"])
+        chosen = det["track_id"] == active
+        stroke = ACCENT if chosen else (218, 210, 194)
+        cv2.rectangle(camera, (left, top), (right, bottom), MAT, 4 if chosen else 2)
+        cv2.rectangle(camera, (left, top), (right, bottom), stroke, 2 if chosen else 1)
+    labels = boxes if research else [box for box in boxes if box["track_id"] == active]
+    for entry in plan_box_labels(labels, result.target_id if result.may_follow else None,
                                  width, height, active_track_id=active):
-        x1, y1, x2, y2 = entry.rect
-        fill = GREEN if entry.target else BLUE
-        cv2.rectangle(camera, (x1, y1), (x2, y2), fill, -1)
-        _, baseline = cv2.getTextSize(entry.text, cv2.FONT_HERSHEY_SIMPLEX,
-                                      0.48 if entry.target else 0.41, 1)
-        _text(camera, entry.text, x1 + 5, y2 - baseline - 3,
-              color=BG, scale=0.48 if entry.target else 0.41, max_width=x2 - x1 - 8)
+        left, top, right, bottom = entry.rect
+        cv2.rectangle(camera, (left, top), (right, bottom), MAT, -1)
+        _text(camera, entry.text, left + 5, bottom - 5, height=11,
+              color=ACCENT if entry.target else WHITE, width=right - left - 9)
 
 
-def _camera_footer(canvas, frame_height: int, frame_width: int, canvas_height: int,
-                   result: LockResult, model_label: str, view_mode: str):
-    if canvas_height - frame_height < 92:
-        return
-    y = frame_height + 14
-    _rectangle(canvas, 0, frame_height, frame_width - 1, canvas_height - 1, PANEL)
-    _text(canvas, "VISUAL PIPELINE", 16, y + 12, color=MUTED, scale=0.42)
-    modules = ["YOLOv8n", "ByteTrack", "OSNet", "V5 Fusion", "Guard"]
-    usable = frame_width - 32
-    gap = 8
-    unit = max(55, (usable - gap * 4) // 5)
-    if unit * 5 + gap * 4 <= usable:
-        for i, item in enumerate(modules):
-            xx = 16 + i * (unit + gap)
-            _rectangle(canvas, xx, y + 25, xx + unit, y + 62, CARD, radius=7)
-            _text(canvas, item, xx + 7, y + 49, color=GREEN if i == 4 and result.may_follow
-                  else TEXT, scale=0.39, max_width=unit - 12)
-    _text(canvas, f"{view_mode.upper()}  |  {model_label}", 16, canvas_height - 16,
-          color=MUTED, scale=0.4, max_width=usable)
+def _identity(canvas, result, reference):
+    _text(canvas, "Identity", SIDE_X, 146, height=18, weight=2)
+    _line(canvas, SIDE_X, SIDE_RIGHT, 161)
+    color = STATE_COLORS[result.state]
+    if reference is None or not reference.size:
+        text_x = SIDE_X
+    else:
+        bounds = (SIDE_X, 181, SIDE_X + 96, 271)
+        canvas[181:271, SIDE_X:SIDE_X + 96] = RULE
+        x, y, w, h = _contain(reference.shape, bounds)
+        canvas[y:y + h, x:x + w] = cv2.resize(reference, (w, h), interpolation=cv2.INTER_AREA)
+        text_x = SIDE_X + 116
+    target = "No target selected" if result.target_id is None else f"Target T{result.target_id}"
+    _text(canvas, target, text_x, 208, height=26, weight=2, width=SIDE_RIGHT - text_x)
+    cv2.circle(canvas, (text_x + 5, 237), 4, color, -1, cv2.LINE_AA)
+    _text(canvas, STATE_LABELS[result.state], text_x + 19, 243, height=16,
+          color=color, width=SIDE_RIGHT - text_x - 19)
 
 
-def _header(panel, view_mode: str):
-    _rectangle(panel, 0, 0, SIDEBAR_WIDTH - 1, 80, BG)
-    _text(panel, "JETBOT / IDENTITY LAB", 20, 30, scale=0.66, thick=2)
-    _text(panel, "CV  |  PC MOCK  |  NO REAL MOTORS", 20, 56, color=MUTED, scale=0.40)
-    _pill(panel, view_mode.upper(), 292, 17, BLUE, width=137)
+def _motion_status(result, command, motor):
+    if motor is None:
+        return "Simulation", "Motion is simulated", MUTED
+    if not motor.armed:
+        return "Motors off", "Press M to arm", TEAL
+    if not motor.link_ok:
+        return "Link interrupted", "Check the robot connection", RED
+    if motor.gate in ("NO_FRAME", "STALE_FRAME"):
+        return "Motion paused", "Waiting for a fresh camera frame", AMBER
+    if command != MotionCommand():
+        if result.may_follow:
+            return "Following", "Motion enabled", RED
+        return "Motion enabled", "Target not verified", RED
+    if motor.gate or not result.may_follow:
+        return "Motion paused", "Waiting for a verified target", AMBER
+    return "Armed, stationary", "Wheel command is zero", AMBER
 
 
-def _render_presentation(panel, result, command, diagnostics,
-                         telemetry, reference_crop):
-    color = _STATE_COLORS[result.state]
-    _section(panel, "Selected target", 102)
-    _image_crop(panel, reference_crop, 20, 125, 108, 132)
-    target = f"T{result.target_id}" if result.target_id is not None else "NONE"
-    _text(panel, target, 146, 164, scale=1.02, thick=2, max_width=270)
-    _text(panel, "Frozen reference" if reference_crop is not None else "Click a person to lock",
-          146, 190, color=MUTED, scale=0.41, max_width=260)
-    _pill(panel, result.state.value, 146, 216, color, width=170)
-
-    _section(panel, "Robot decision", 285)
-    _rectangle(panel, 20, 300, SIDEBAR_WIDTH - 20, 386, CARD, radius=10)
-    _text(panel, "FOLLOW AUTHORIZED" if result.may_follow else "HOLD / STOP",
-          38, 337, color=GREEN if result.may_follow else AMBER, scale=0.7, thick=2,
-          max_width=380)
-    _text(panel, "Mock forward %+0.3f  |  turn %+0.3f" % (command.forward, command.turn),
-          38, 368, color=MUTED, scale=0.47)
-
-    _section(panel, "Why this decision", 416)
-    _text(panel, getattr(diagnostics, "reason_code", result.state.value),
-          20, 448, color=color, scale=0.60, thick=2)
-    _text(panel, result.reason, 20, 478, color=TEXT, scale=0.43, max_width=407)
-    _timeline(panel, telemetry, 523)
-    if telemetry.events:
-        _text(panel, "RECENT EVENTS", 20, 610, color=MUTED, scale=0.36)
-        for i, (frame_no, event) in enumerate(list(telemetry.events)[:2]):
-            _text(panel, f"#{frame_no:04d}  {event}", 20, 630 + i * 21,
-                  color=TEXT, scale=0.42, max_width=405)
-    _text(panel, "CLICK lock  |  A add view  |  R reset  |  SPACE stop  |  TAB research  |  Q exit",
-          20, 671, color=MUTED, scale=0.34, max_width=420)
+def _history(canvas, info, y):
+    width = SIDE_RIGHT - SIDE_X
+    _text(canvas, "Tracking history", SIDE_X, y, height=16, weight=2)
+    _text(canvas, "180 frames", SIDE_RIGHT - 95, y, height=12, color=MUTED, width=95)
+    canvas[y + 13:y + 23, SIDE_X:SIDE_RIGHT] = RULE
+    scale = width / info.history.maxlen
+    start = info.history.maxlen - len(info.history)
+    for i, state in enumerate(info.history, start):
+        a, b = round(i * scale), round((i + 1) * scale)
+        canvas[y + 13:y + 23, SIDE_X + a:SIDE_X + b] = STATE_COLORS[state]
+    for dx, state in ((0, FollowState.TRACKING), (125, FollowState.VERIFYING),
+                      (249, FollowState.LOST), (337, FollowState.STOPPED)):
+        cv2.circle(canvas, (SIDE_X + dx + 4, y + 43), 3, STATE_COLORS[state], -1, cv2.LINE_AA)
+        label = {FollowState.VERIFYING: "Verify", FollowState.LOST: "Lost",
+                 FollowState.STOPPED: "Stop"}.get(state, STATE_LABELS[state])
+        _text(canvas, label, SIDE_X + dx + 13, y + 48, height=12, color=MUTED)
 
 
-def _render_research(panel, result, command, diagnostics,
-                     telemetry, guard_config):
-    _section(panel, "Target / Gate / Inference", 101)
-    tid = "NONE" if result.target_id is None else f"T{result.target_id}"
-    _text(panel, f"{tid}   /   {result.state.value}", 20, 136,
-          color=_STATE_COLORS[result.state], scale=0.65, thick=2)
-    code = getattr(diagnostics, "reason_code", result.state.value)
-    _text(panel, f"Reason: {code}", 20, 164, color=MUTED, scale=0.44)
-    _text(panel, f"Motion: {'AUTHORIZED' if result.may_follow else 'HOLD'}",
-          20, 188, color=GREEN if result.may_follow else AMBER, scale=0.47, thick=2)
+def _sidebar(canvas, result, command, diagnostics, info, reference, guard_config, motor, research):
+    _identity(canvas, result, reference)
+    _line(canvas, SIDE_X, SIDE_RIGHT, 288)
+    _text(canvas, "Robot motion", SIDE_X, 322, height=16, weight=2)
+    label, hint, color = _motion_status(result, command, motor)
+    _text(canvas, label, SIDE_X, 365, height=28, color=color, weight=2)
+    _text(canvas, hint, SIDE_X, 396, height=15, color=MUTED)
+    if motor is not None:
+        left, right = motor.wheels
+        _text(canvas, f"Left {left:+.2f}       Right {right:+.2f}", SIDE_X, 425, height=14)
+    else:
+        _text(canvas, f"Forward {command.forward:+.2f}     Turn {command.turn:+.2f}", SIDE_X, 425, height=14)
+    _line(canvas, SIDE_X, SIDE_RIGHT, 449)
 
-    _section(panel, "Frozen-reference checks", 220)
-    distance = getattr(diagnostics, "reference_distance", None)
-    margin = getattr(diagnostics, "competitor_margin", None)
-    overlap = getattr(diagnostics, "candidate_overlap", None)
-    threshold = getattr(guard_config, "track_distance", None)
-    recover_threshold = getattr(guard_config, "recovery_distance", None)
-    overlap_limit = getattr(guard_config, "max_overlap", None)
-    margin_limit = getattr(guard_config, "ambiguity_margin", None)
-    metrics = (
-        ("Cosine distance (lower better)", distance,
-         f"track <= {threshold:.2f} / recover <= {recover_threshold:.2f}" if threshold is not None else "N/A",
-         2.0, GREEN),
-        ("Runner-up distance margin", margin,
-         f"min >= {margin_limit:.2f}" if margin_limit is not None else "N/A",
-         1.0, BLUE),
-        ("Bounding-box overlap", overlap,
-         f"max <= {overlap_limit:.2f}" if overlap_limit is not None else "N/A",
-         1.0, AMBER),
-    )
-    for i, (label, value, hint, bound, color) in enumerate(metrics):
-        yy = 249 + i * 74
-        _text(panel, label, 20, yy, color=TEXT, scale=0.45)
-        _text(panel, "N/A" if value is None else f"{value:.3f}",
-              355, yy, color=color, scale=0.50, thick=2, max_width=70)
-        _meter(panel, 20, yy + 12, SIDEBAR_WIDTH - 40,
-               None if value is None else value / bound, color)
-        _text(panel, hint, 20, yy + 33, color=MUTED, scale=0.38)
-
-    hits = getattr(diagnostics, "candidate_hits", None)
-    required = getattr(diagnostics, "candidate_required", None)
-    track = getattr(diagnostics, "trusted_track_id", None)
-    candidate = getattr(diagnostics, "candidate_track_id", None)
-    _section(panel, "Recovery & command", 483)
-    _text(panel, f"Trusted B: {track if track is not None else '-'}     "
-          f"Candidate B: {candidate if candidate is not None else '-'}",
-          20, 512, color=TEXT, scale=0.45)
-    _text(panel, f"Evidence: {hits or 0}/{required or 0}     "
-          f"Mock: F {command.forward:+.2f} / T {command.turn:+.2f}",
-          20, 536, color=MUTED, scale=0.44)
-
-    _timeline(panel, telemetry, 566)
-    if telemetry.events:
-        frame_no, event = telemetry.events[0]
-        _text(panel, f"LAST: #{frame_no:04d} {event}", 20, 648,
-              color=MUTED, scale=0.39, max_width=410)
-    _text(panel, "TAB presentation  |  CLICK lock  |  A add view  |  R reset  |  SPACE stop  |  Q exit",
-          20, 671, color=MUTED, scale=0.34, max_width=420)
+    if research:
+        metrics = (
+            ("Re-ID distance", "reference_distance", "track_distance"),
+            ("Competitor margin", "competitor_margin", "ambiguity_margin"),
+            ("Box overlap", "candidate_overlap", "max_overlap"),
+        )
+        for i, (name, field, threshold) in enumerate(metrics):
+            value = getattr(diagnostics, field, None)
+            limit = getattr(guard_config, threshold, None)
+            value_text = "--" if value is None else f"{value:.3f}"
+            limit_text = "" if limit is None else f"  /  {limit:.2f}"
+            y = 481 + 33 * i
+            _text(canvas, name, SIDE_X, y, height=14, color=MUTED)
+            _text(canvas, value_text + limit_text, SIDE_X + 280, y, height=14, width=134)
+    else:
+        _text(canvas, "Identity decision", SIDE_X, 481, height=16, weight=2)
+        _text(canvas, result.reason or "Click a person in the camera feed", SIDE_X, 513,
+              height=14, color=MUTED)
+    _history(canvas, info, 600)
+    if research and info.events:
+        frame_no, event = info.events[0]
+        _text(canvas, f"Last event   #{frame_no}  {event}", SIDE_X, 695, height=13, color=MUTED)
 
 
 def render_dashboard_frame(
@@ -311,30 +237,50 @@ def render_dashboard_frame(
     view_mode: str = "presentation",
     reference_crop: np.ndarray | None = None,
     guard_config=None,
+    motor: MotorTelemetry | None = None,
 ) -> np.ndarray:
-    """Return BGR canvas suitable for imshow / VideoWriter. Input is untouched."""
+    """Render a 16:9 BGR dashboard without modifying the input frame."""
     if view_mode not in ("presentation", "research"):
         raise ValueError("view_mode must be 'presentation' or 'research'")
-    h, w = frame.shape[:2]
-    ch = max(MIN_CANVAS_HEIGHT, h)
-    canvas = np.full((ch, w + SIDEBAR_WIDTH, 3), BG, dtype=np.uint8)
-    _view_camera(canvas, frame, detections, result, show_debug=view_mode == "research")
     info = telemetry if telemetry is not None else DashboardTelemetry()
-    _camera_footer(canvas, h, w, ch, result, model_label, view_mode)
-    panel = canvas[:, w:]
-    panel[:] = PANEL
-    _header(panel, view_mode)
-    if view_mode == "presentation":
-        _render_presentation(panel, result, command, diagnostics, info, reference_crop)
+    research = view_mode == "research"
+    canvas = np.empty((HEIGHT, WIDTH, 3), dtype=np.uint8)
+    cv2.rectangle(canvas, (0, 0), (WIDTH - 1, HEIGHT - 1), PAPER, -1)
+    cv2.rectangle(canvas, (0, 0), (WIDTH - 1, 90), WHITE, -1)
+    _line(canvas, 0, WIDTH, 91)
+    _text(canvas, "JetBot", 36, 57, height=33, weight=2)
+    _text(canvas, "Person following", 198, 55, height=19, color=MUTED)
+    session = "Robot connected" if motor and motor.link_ok else "Robot link down" if motor else "Simulation"
+    circle_color = (TEAL if motor.link_ok else RED) if motor else BLUE
+    cv2.circle(canvas, (1116, 48), 5, circle_color, -1, cv2.LINE_AA)
+    _text(canvas, session, 1133, 54, height=15, width=177)
+    _text(canvas, "Research" if research else "Presentation", 1288, 54, height=13, color=MUTED, width=116)
+
+    _text(canvas, "Camera feed", 36, 114, height=15, weight=2)
+    if motor and motor.gate == "NO_FRAME":
+        x1, y1, x2, y2 = CAMERA
+        canvas[y1:y2, x1:x2] = MAT
+        _text(canvas, "Camera feed unavailable", x1 + 32, (y1 + y2) // 2, height=22, color=WHITE)
     else:
-        _render_research(panel, result, command, diagnostics, info, guard_config)
-    # Runtime values, not model predictions; placement scales with frame size.
-    _rectangle(panel, 0, ch - 41, SIDEBAR_WIDTH - 1, ch - 1, BG)
-    fps = info.processing_fps
-    _text(panel, f"FRAME {info.frame_id:05d}  |  {info.people} PEOPLE  |  "
-          f"PROCESS {fps:.1f} FPS" if fps is not None else
-          f"FRAME {info.frame_id:05d}  |  {info.people} PEOPLE  |  FPS N/A",
-          20, ch - 15, color=MUTED, scale=0.43, max_width=420)
+        _camera(canvas, frame, detections, result, research)
+    fps = f"{info.processing_fps:.1f} FPS" if info.processing_fps is not None else "FPS --"
+    age = f"  /  {motor.age_ms:.0f} ms frame age" if motor and motor.age_ms is not None else ""
+    _text(canvas, f"{fps}  /  {info.people} in frame{age}", 36, 675, height=16, width=504)
+    _text(canvas, f"Frame {info.frame_id:,}", 781, 674, height=14, color=MUTED, width=167)
+    _text(canvas, model_label, 36, 706, height=13, color=MUTED, width=910)
+    _sidebar(canvas, result, command, diagnostics, info, reference_crop, guard_config, motor, research)
+
+    cv2.rectangle(canvas, (0, 742), (WIDTH - 1, HEIGHT - 1), WHITE, -1)
+    _line(canvas, 0, WIDTH, 742)
+    _text(canvas, "Click  Select person", 36, 781, height=16, weight=2, width=235)
+    if motor is not None:
+        _text(canvas, "M  Disarm" if motor.armed else "M  Arm motors", 288, 781, height=16, weight=2)
+    _text(canvas, "Space  Stop", 510, 781, height=16, weight=2)
+    _text(canvas, "R  Clear target", 720, 781, height=15)
+    _text(canvas, "Tab  Presentation" if research else "Tab  Research", 938, 781, height=15)
+    if research and guard_config is not None:
+        _text(canvas, "A  Add view", 1150, 781, height=15, width=142)
+    _text(canvas, "Q  Exit", 1309, 781, height=15, width=96)
     return canvas
 
 
@@ -348,8 +294,16 @@ def fit_display_frame(frame: np.ndarray, max_width: int, max_height: int) -> tup
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA), scale
 
 
-def map_display_click(x: int, y: int, scale: float) -> tuple[int, int]:
-    """Convert a click on the scaled window to original detector coordinates."""
+def map_display_click(x: int, y: int, scale: float, *,
+                      dashboard_shape: tuple[int, ...] | None = None) -> tuple[int, int] | None:
+    """Map a displayed click to camera pixels, rejecting dashboard and letterbox clicks."""
     if not 0 < scale <= 1:
         raise ValueError("display scale must be in (0,1]")
-    return int(x / scale), int(y / scale)
+    if dashboard_shape is None:
+        return int(x / scale), int(y / scale)
+    left, top, width, height = _contain(dashboard_shape, CAMERA)
+    pixel_x, pixel_y = x / scale - left, y / scale - top
+    if not (0 <= pixel_x < width and 0 <= pixel_y < height):
+        return None
+    raw_h, raw_w = dashboard_shape[:2]
+    return int(pixel_x * raw_w / width), int(pixel_y * raw_h / height)

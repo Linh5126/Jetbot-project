@@ -1,12 +1,17 @@
 """On-board (Nano) pipeline parts that run without TensorRT: tracker, decode, selection, modes."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 import yaml
 
+from onboard import modes
 from onboard.bytetrack import ByteTracker
 from onboard.models import letterbox, reid_batch, yolo_decode
 from onboard.modes import NearestMode, nearest_to_centre
 from onboard.selection import HandRaiseSelector, hand_lift, hands_raised
+from src.following.controller import MotionCommand
+from src.following.target_lock import TargetObservation
 
 TRACKER_CFG = yaml.safe_load(open("configs/bytetrack_custom.yaml"))
 
@@ -164,3 +169,36 @@ def test_nearest_mode_settles_then_turns_toward_the_person_and_stops_without_one
     assert fields["reason"] == "APPROACH" and command.forward > 0 and command.turn < 0  # negative = right
     command, fields = mode.step(frame, 9, np.zeros((0, 4), np.float32), np.zeros(0), kpts[:0], 0.0)
     assert command.forward == 0 and command.turn == 0 and fields["state"] == "NO_PERSON"
+
+
+@pytest.mark.parametrize("loss", ["missing", "no_embedding"])
+def test_guarded_mode_stops_on_first_unverified_frame(monkeypatch, loss):
+    monkeypatch.setattr(modes, "OsnetTrt", lambda _: None)
+    mode = modes.GuardedMode(CFG, 14, 270, Path("."))
+    frame = np.zeros((270, 480, 3), np.uint8)
+    target = dict(track_id=1, target_id=1, bbox=(200, 90, 280, 176),
+                  confidence=0.9, crop_quality=0.9, embedding=np.array([1.0, 0.0]))
+    detections = [target]
+    monkeypatch.setattr(modes, "add_identity_features", lambda *_: detections)
+
+    mode.guard.select(TargetObservation.from_detection(target), 1, detections)
+    mode.phase = "FOLLOW"
+    for frame_id in range(2, 20):
+        command, fields = mode.step(frame, frame_id, [], [], [], frame_id / 14)
+    assert fields["reason"] == "APPROACH"
+    assert command.forward == CFG["onboard"]["follow"]["forward_speed"]
+
+    detections[:] = [] if loss == "missing" else [dict(target, embedding=None)]
+    command, fields = mode.step(frame, 20, [], [], [], 20 / 14)
+    assert command == MotionCommand()
+    assert fields["state"] == "LOST"
+    assert fields["reason"] == "NO_EVIDENCE"
+
+    detections[:] = [target]
+    command, fields = mode.step(frame, 21, [], [], [], 21 / 14)
+    assert fields["state"] == "VERIFYING"
+    assert command == MotionCommand()
+    for frame_id in range(22, 40):
+        command, fields = mode.step(frame, frame_id, [], [], [], frame_id / 14)
+    assert fields["state"] == "TRACKING"
+    assert command.forward > 0

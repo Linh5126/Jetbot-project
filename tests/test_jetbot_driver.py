@@ -158,3 +158,81 @@ def test_real_thread_starts_and_stops():
     driver.send(MotionCommand(forward=0.1))
     driver.close()
     assert calls[0] == "/drive" and calls[-1] == "/stop"
+
+
+def test_stop_is_sent_and_retried_before_motion_resumes(caplog):
+    caplog.set_level("INFO", logger="src.following.jetbot_driver")
+    calls = []
+
+    def post(path, payload):
+        calls.append((path, payload))
+        if len(calls) == 2:
+            raise requests.ConnectionError("link down")
+
+    driver, _, _ = make_driver(post=post)
+    driver.send(MotionCommand(forward=0.12))
+    driver._tick()
+    driver.send(MotionCommand(), stop_reason="LOST")
+    driver._tick()
+    assert "STOP_UNCONFIRMED id=1 endpoint=/drive" in caplog.text
+    assert "STOP_ACK" not in caplog.text
+    driver.send(MotionCommand(forward=0.12))
+    driver._tick()
+    assert calls[-1] == ("/drive", {"left": 0.0, "right": 0.0})
+    assert "STOP_REQUEST id=1 reason=LOST" in caplog.text
+    assert "STOP_SEND id=1 endpoint=/drive" in caplog.text
+    assert "STOP_ACK id=1 endpoint=/drive" in caplog.text
+    driver._tick()
+    assert calls[-1][1]["left"] > 0
+
+
+def test_link_timeout_blocks_motion_after_recovery_until_explicit_rearm():
+    clock = FakeClock()
+    calls = []
+    down = False
+
+    def post(path, payload):
+        calls.append(payload)
+        if down:
+            raise requests.ConnectionError("offline")
+
+    driver = JetBotHttpDriver("http://bot:8100", CFG, post=post, clock=clock,
+                               start_thread=False, rearm_after_s=1.0)
+    driver.send(MotionCommand(forward=0.12))
+    driver._tick()
+    assert calls[-1]["left"] > 0
+    down = True
+    clock.t += 0.2
+    driver._tick()
+    assert not driver.rearm_required and not driver.try_rearm()
+    clock.t += 0.9
+    driver.send(MotionCommand(forward=0.12))
+    driver._tick()
+    assert driver.rearm_required
+    assert calls[-1] == {"left": 0.0, "right": 0.0}
+    down = False
+    driver._tick()
+    assert driver.link_ok and driver.rearm_required
+    driver.send(MotionCommand(forward=0.12))
+    driver._tick()
+    assert calls[-1] == {"left": 0.0, "right": 0.0}
+    assert driver.try_rearm() and not driver.rearm_required
+    driver.send(MotionCommand(forward=0.12))
+    driver._tick()
+    assert calls[-1]["left"] > 0
+
+
+def test_stop_http_success_requires_agent_to_confirm_both_wheels(monkeypatch, caplog):
+    caplog.set_level("INFO", logger="src.following.jetbot_driver")
+    driver = JetBotHttpDriver("http://bot:8100", CFG, start_thread=False)
+    data = {"ok": True, "left": 0.1, "right": 0.0, "moving": True}
+    response = FakeResponse(data)
+    response.raise_for_status = lambda: None
+    monkeypatch.setattr(driver._session, "post", lambda *_a, **_k: response)
+    driver.send(MotionCommand(), stop_reason="STARTUP_SAFE")
+    driver._tick()
+    assert "STOP_UNCONFIRMED" in caplog.text
+    assert "STOP_ACK" not in caplog.text
+    data.update(left=0.0, moving=False)
+    driver._tick()
+    assert "STOP_ACK id=1 endpoint=/drive" in caplog.text

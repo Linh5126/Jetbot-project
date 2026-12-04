@@ -143,17 +143,51 @@ def test_staged_controller_holds_close_with_hysteresis():
     assert command.forward == pytest.approx(0.12)
 
 
+def test_staged_controller_stops_turning_at_close_range():
+    cfg = StagedControllerConfig(coast_frames=1, search_frames=3, search_turn=0.15)
+    ctrl, command = staged((280, 65, 420, 205), 3, StagedFollowController(cfg))
+    assert command.forward > 0 and command.turn < 0
+
+    for box in ((260, 30, 440, 240), (40, 37, 220, 245), (100, 48, 230, 226), (80, 0, 240, 154)):
+        ctrl, command = staged(box, 3, ctrl)
+        assert ctrl.phase == "HOLD"
+        assert command == MotionCommand()
+
+    ctrl, command = staged(None, 2, ctrl)
+    assert command == MotionCommand()
+    ctrl, command = staged((270, 68, 390, 209), 3, ctrl)
+    assert ctrl.phase == "APPROACH"
+    assert command.forward > 0 and command.turn < 0
+
+
 def test_staged_controller_turn_sign_deadband_smoothing_and_turn_in_place():
     ctrl, command = staged((300, 60, 420, 210), 3)       # right of centre: side error 0.5
-    assert command.turn == pytest.approx(0.3 * -0.25) and command.forward > 0  # one smoothed step
+    assert command.turn == pytest.approx(0.3 * -0.175) and command.forward > 0  # one smoothed step
     ctrl, command = staged((300, 60, 420, 210), 30, ctrl)
-    assert command.turn == pytest.approx(-0.25, abs=1e-3)  # negative = right
+    assert command.turn == pytest.approx(-0.175, abs=1e-3)  # negative = right
     ctrl, command = staged((220, 60, 330, 210), 1, ctrl)  # side error 0.146 <= deadband 0.15
     assert ctrl.phase == "APPROACH" and command.turn == 0.0
     ctrl, command = staged((440, 60, 480, 210), 3)       # side error 0.92 > max_side_error
     assert ctrl.phase == "HOLD" and command.forward == 0 and command.turn < 0  # turn in place
     with pytest.raises(ValueError):
         StagedControllerConfig(resume_margin=0.8)
+
+
+def test_staged_controller_brakes_toward_center_and_confirms_reversals():
+    def box(cx):
+        return (cx - 105, 65, cx + 105, 202)
+
+    ctrl, right = staged(box(320), 20)
+    assert right.forward > 0 and right.turn < -0.08
+    _, near = staged(box(280), 1, ctrl)
+    assert -0.02 < near.turn < 0.0
+
+    assert staged(box(175), 1, ctrl)[1].turn == 0.0
+    assert staged(box(240), 1, ctrl)[1].turn == 0.0
+    assert staged(box(175), 2, ctrl)[1].turn == 0.0
+    assert staged(box(175), 1, ctrl)[1].turn > 0.0
+    assert staged(box(320), 2, ctrl)[1].turn == 0.0
+    assert staged(box(320), 1, ctrl)[1].turn < 0.0
 
 
 def test_staged_controller_does_not_approach_when_the_head_is_cut_off():

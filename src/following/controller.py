@@ -122,16 +122,16 @@ class StagedFollowController:
 
     Phases: IDLE (nothing to follow) -> SETTLING (the box must stay consistent for
     settle_frames) -> APPROACH (forward_speed, slowing to min_forward_ratio within slow_band
-    of the stop height, so the robot does not arrive at full speed) <-> HOLD (close enough or far to
-    the side; still turns to face the target). A target that flickers out for at most
+    of the stop height, so the robot does not arrive at full speed) <-> HOLD (stationary when
+    close enough, or turning in place when the target is far to the side). A target that flickers out for at most
     coast_frames during a full-speed (far) approach keeps the robot going straight (COAST)
     instead of stop, settle and ramp up again; otherwise it stands still (PAUSE) but keeps the
     box, so no new settling is needed if the target comes back in the same place: sim_follow.py showed that stop-and-go halving
     the speed while Re-ID re-verifies a far target. Once the head is cut by the top of the frame the
     box stops growing as the robot gets closer, so a cut head also counts as close enough
     (simulation, scripts/sim_follow.py). Stop/resume use two thresholds so the robot
-    does not stutter around the stop distance, and turn requests are smoothed to damp the
-    overshoot of a slow camera loop. Never commands reverse motion.
+    does not stutter around the stop distance. Steering tapers toward the centre, brakes
+    immediately and confirms the opposite side before reversing. Never commands reverse motion.
     """
 
     def __init__(self, config: StagedControllerConfig = StagedControllerConfig()) -> None:
@@ -143,6 +143,7 @@ class StagedFollowController:
         self._last_box: Optional[Tuple[float, float, float, float]] = None
         self._settled = 0
         self._turn = 0.0
+        self._turn_direction = self._reverse_frames = 0
         self._approaching = False
         self._missing = 0
         self._forward = 0.0
@@ -163,6 +164,7 @@ class StagedFollowController:
             if x2 > x1 and y2 - y1 >= cfg.min_target_height_ratio:
                 box = (x1, y1, x2, y2)
         if box is None:
+            self._reverse_frames = 0
             self._missing += 1
             if self._missing <= cfg.coast_frames and self._last_box is not None:
                 if self.phase in ("APPROACH", "COAST") and self._forward >= cfg.forward_speed > 0:
@@ -186,6 +188,7 @@ class StagedFollowController:
             self._settled += 1
         else:
             self._settled, self._turn, self._approaching = 1, 0.0, False
+            self._reverse_frames = 0
         self._last_box = box
         if self._settled < cfg.settle_frames:
             self.phase = "SETTLING"
@@ -193,19 +196,35 @@ class StagedFollowController:
 
         height = box[3] - box[1]
         side_error = box[0] + box[2] - 1.0  # right of image = positive
-        self._last_side = side_error
         head_cut = box[1] <= cfg.head_cut_margin
         if height >= cfg.stop_height_ratio or head_cut:
             self._approaching = False
         elif height < cfg.stop_height_ratio - cfg.resume_margin and box[1] > 3 * cfg.head_cut_margin:
             self._approaching = True
-        if abs(side_error) <= cfg.horizontal_deadband:
-            self._turn = 0.0  # no smoothing tail: tiny turns would still spin the wheels at the deadzone
+        if not self._approaching:
+            # A close or clipped box is unreliable for steering.
+            self.phase = "HOLD"
+            self._forward = self._turn = self._last_side = 0.0
+            self._reverse_frames = 0
+            return MotionCommand()
+        self._last_side = side_error
+        steering_error = abs(side_error) - cfg.horizontal_deadband
+        if steering_error <= 0:
+            self._turn, self._reverse_frames = 0.0, 0
         else:
-            wanted = max(-cfg.max_turn, min(cfg.max_turn, -cfg.turn_gain * side_error))
-            self._turn += cfg.turn_smoothing * (wanted - self._turn)
+            direction = 1 if side_error < 0 else -1
+            reversing = direction == -self._turn_direction
+            self._reverse_frames = self._reverse_frames + 1 if reversing else 0
+            if reversing and self._reverse_frames < cfg.settle_frames:
+                self._turn = 0.0
+            else:
+                self._turn_direction, self._reverse_frames = direction, 0
+                target = min(cfg.max_turn, cfg.turn_gain * steering_error)
+                current = abs(self._turn)
+                # Ease into a turn; dropping the turn immediately prevents overshoot.
+                self._turn = direction * min(target, current + cfg.turn_smoothing * (target - current))
         forward = 0.0
-        if self._approaching and abs(side_error) <= cfg.max_side_error:
+        if abs(side_error) <= cfg.max_side_error:
             ratio = (cfg.stop_height_ratio - height) / cfg.slow_band
             forward = cfg.forward_speed * max(cfg.min_forward_ratio, min(1.0, ratio))
         self.phase = "APPROACH" if forward > 0 else "HOLD"

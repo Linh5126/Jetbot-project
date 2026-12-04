@@ -12,7 +12,7 @@ import yaml
 from onboard.bytetrack import ByteTracker
 from onboard.models import OsnetTrt
 from onboard.selection import HandRaiseSelector, hands_raised
-from src.following.controller import StagedControllerConfig, StagedFollowController
+from src.following.controller import MotionCommand, StagedControllerConfig, StagedFollowController
 from src.following.guarded_lock import GuardConfig, GuardedTargetLock
 from src.following.target_lock import FollowState, TargetObservation
 from src.reid.crop_quality import score_person_crop_quality
@@ -57,8 +57,9 @@ class GuardedMode(object):
         self.ob, self.runtime = ob, cfg["runtime"]
         self.reid = OsnetTrt(str(root / ob["osnet_engine"]))
         self.tracker = ByteTracker(**yaml.safe_load((root / "configs" / "bytetrack_custom.yaml").read_text()))
+        guard_cfg = dict(cfg.get("guard") or {}, blind_frames=0)
         self.guard = GuardedTargetLock(GuardConfig(
-            max_lost_frames=max(1, int(cfg["runtime"]["max_lost_seconds"] * fps)), **dict(cfg.get("guard") or {})))
+            max_lost_frames=max(1, int(cfg["runtime"]["max_lost_seconds"] * fps)), **guard_cfg))
         self.controller = StagedFollowController(StagedControllerConfig(**ob["follow"]))
         self.selector = HandRaiseSelector(ob["select_hold_frames"], frame_h, ob["select_hand_margin"])
         self.phase, self.enroll_until, self.lost_since, self.next_view_at = "WAIT", None, None, 0.0
@@ -104,12 +105,17 @@ class GuardedMode(object):
                 self.phase, self.lost_since = "WAIT", None
                 LOG.warning("Target lost; WAIT for a new selection")
 
-        command = self.controller.command(result, frame.shape[1], frame.shape[0])
-        if self.phase != "FOLLOW":
-            command = type(command)()  # the robot stays still while selecting and enrolling
+        if self.phase == "FOLLOW" and result.may_follow:
+            command = self.controller.command(result, frame.shape[1], frame.shape[0])
+            reason = self.controller.phase
+        else:
+            # The staged controller can coast or search on a missing box.
+            self.controller.reset()
+            command = MotionCommand()
+            reason = guard.diagnostics.reason_code
         dist = guard.diagnostics.reference_distance
         fields = {"phase": self.phase, "state": result.state.value,
-                  "reason": self.controller.phase if self.phase == "FOLLOW" else guard.diagnostics.reason_code,
+                  "reason": reason,
                   "views": guard.view_count, "people": len(detections), "hands_up": self.selector.raised,
                   "dist": "" if dist is None else "%.3f" % dist,
                   "bbox": None if result.observation is None else result.observation.bbox}

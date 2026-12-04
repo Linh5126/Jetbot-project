@@ -7,6 +7,7 @@ import numpy as np
 from demo_pc import draw_frame, select_at_point
 from src.following.controller import MotionCommand
 from src.following.target_lock import FollowState, LockResult, TargetObservation
+from src.runtime.dashboard import MotorTelemetry, _motion_status, map_display_click, render_dashboard_frame
 from src.runtime.overlay import MIN_CANVAS_HEIGHT, SIDEBAR_WIDTH, _intersects, plan_box_labels
 
 
@@ -60,3 +61,29 @@ def test_video_writer_frame_size_matches_rendered_size(tmp_path):
     else:
         # Local OpenCV codecs can vary; geometry assertion above is mandatory.
         writer.release()
+
+
+
+def test_dashboard_letterbox_click_maps_to_the_camera_at_display_scale():
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    detection = _det(7, 280, 190)
+    # The middle of the camera window in a 720x405 display.
+    point = map_display_click(246, 193, 0.5, dashboard_shape=frame.shape)
+    assert point is not None
+    assert select_at_point([detection], *point)["target_id"] == 7
+    assert map_display_click(20, 175, 0.5, dashboard_shape=frame.shape) is None  # side bar of letterbox
+    assert map_display_click(505, 175, 0.5, dashboard_shape=frame.shape) is None  # identity panel
+    assert map_display_click(246, 359, 0.5, dashboard_shape=frame.shape) is None  # footer
+
+
+def test_dashboard_distinguishes_an_identity_lock_from_actual_motion():
+    frame = np.zeros((270, 480, 3), dtype=np.uint8)
+    target = _det(7, 170, 45)
+    locked = LockResult(FollowState.TRACKING, 7, TargetObservation.from_detection(target), "Verified")
+    safe = MotorTelemetry(False, True, 22, (0.0, 0.0), "SAFE")
+    stale = MotorTelemetry(True, True, 400, (0.0, 0.0), "STALE_FRAME")
+    assert _motion_status(locked, MotionCommand(), safe)[0] == "Motors off"
+    assert _motion_status(locked, MotionCommand(), stale)[0] == "Motion paused"
+    shown = render_dashboard_frame(frame, [target], locked, MotionCommand(), "YOLO26s", motor=safe)
+    assert shown.shape == (810, 1440, 3)
+    assert not frame.any()

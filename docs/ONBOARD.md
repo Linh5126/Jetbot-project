@@ -55,26 +55,31 @@ Hết giờ thì in `FAIL` kèm lý do hay gặp nhất. Ảnh có vẽ vai (xan
 Log định kỳ in lý do chưa chọn được, ví dụ `not selected: nobody raising both hands` hoặc `2 people raising hands`.
 Xem log: `journalctl -u jetbot-follow -f`.
 
+Ở chế độ `guarded`, ngay frame đầu thiếu bằng chứng Re-ID hoặc Guard chuyển sang `LOST` hay `VERIFYING`,
+xe yêu cầu cả hai bánh về 0. Xe chỉ được chạy lại khi Guard xác minh được người đã chọn và box ổn định.
+
 ## Cách xe bám (`onboard.follow`, cả hai mode)
 
-Cột `reason` trong log CSV ghi pha hiện tại của `StagedFollowController`:
+Cột `reason` trong log CSV ghi pha điều khiển hoặc lý do Guard yêu cầu dừng, như `NO_EVIDENCE` hay `AMBIGUOUS`.
 
 - `IDLE`: không có mục tiêu (guarded: Guard chưa chắc đúng người). Xe dừng.
 - `SETTLING`: box phải ổn định `settle_frames` frame liên tiếp (IoU với frame trước >= `min_continuity_iou`)
   mới được chạy. Box nhảy chỗ thì đếm lại.
 - `APPROACH`: tiến với `forward_speed`, vừa tiến vừa xoay về phía người. Còn cách chiều cao dừng dưới
   `slow_band` thì giảm dần tới `min_forward_ratio` x `forward_speed`, để xe không lao tới người.
-- `COAST`: đang tiến hết tốc (người còn xa) mà mục tiêu mất tối đa `coast_frames` frame (~0,5 s, thường do
+- `COAST` (`nearest` trên Nano): đang tiến hết tốc (người còn xa) mà mục tiêu mất tối đa `coast_frames` frame (~0,5 s, thường do
   Re-ID đang xác minh lại) thì xe chạy thẳng tiếp, không dừng rồi ramp lại. Ở gần người thì dừng ngay.
-- `PAUSE`: mất mục tiêu ngắn (<= `coast_frames`) lúc không tiến hết tốc: xe đứng yên nhưng nhớ box, người hiện
+- `PAUSE` (`nearest` trên Nano): mất mục tiêu ngắn (<= `coast_frames`) lúc không tiến hết tốc: xe đứng yên nhưng nhớ box, người hiện
   lại đúng chỗ thì chạy tiếp ngay, không SETTLING lại.
-- `SEARCH`: người biến mất ở rìa ảnh (đi ra khỏi khung sang bên): xoay chậm `search_turn` về phía đó, tối đa
+- `SEARCH` (`nearest` trên Nano, nếu bật): người biến mất ở rìa ảnh (đi ra khỏi khung sang bên): xoay chậm `search_turn` về phía đó, tối đa
   `search_frames`, một chiều, không tiến. Mất ở giữa ảnh thì không xoay.
-- `HOLD`: dừng tiến khi người đủ gần (chiều cao box >= `stop_height_ratio`), chỉ tiến lại khi
-  < `stop_height_ratio - resume_margin` để xe không giật. Người lệch quá `max_side_error` sang bên thì xe chỉ xoay tại chỗ.
+- `HOLD`: dừng cả tiến lẫn xoay khi người đủ gần hoặc đỉnh box chạm mép trên của ảnh. Xe bám lại khi
+  box thấp hơn `stop_height_ratio - resume_margin` và đỉnh box đã cách mép trên. Khi người còn xa nhưng lệch quá
+  `max_side_error`, xe xoay tại chỗ để đưa người về giữa khung.
 
-Lệnh xoay: trong `horizontal_deadband` thì không xoay. Ngoài vùng đó, lệnh được làm mượt theo `turn_smoothing`
-để vòng camera chậm không làm xe xoay quá đà.
+Lệnh xoay giảm dần khi người tiến gần vùng giữa ảnh (`horizontal_deadband`). Xe giảm lệnh ngay khi độ lệch giảm
+và chỉ dùng `turn_smoothing` khi tăng lực xoay. Nếu người sang phía đối diện, độ lệch phải ổn định trong
+`settle_frames` frame trước khi xe đổi hướng.
 
 Tốc độ đo 27/11 (pulse bánh 0,32 trong 2 s: ~30 cm, hơi lệch phải): `forward_speed` 0,21 cho bánh 0,50
 (= `drive.max_wheel`), khoảng 0,29 m/s. Người đi bình thường (~0,35 m/s) nhanh hơn xe: khi thử, đi chậm
@@ -87,7 +92,7 @@ Lưu ý an toàn:
 - Thử lần đầu: dùng `--dry-run` (motor không bao giờ chạy) hoặc kê bánh.
 - Camera phải nhìn ngang tầm người. Chĩa lên trần thì không thấy tay.
 
-## Vì sao xe mất dấu, và Guard xử lý thế nào (`guard:` trong configs/jetbot.yaml)
+## Vì sao xe mất dấu trên bản PC (`guard:` trong configs/jetbot.yaml)
 
 Phân tích log PC 27/11 (`logs/pc_20261127_192720_*`, xem lại bằng `scripts/replay_log.py`):
 
@@ -110,6 +115,11 @@ ssh -t jetbot@<ip> "sudo systemctl stop jetbot-follow"     # không cho Nano và
 .venv\Scripts\python demo_pc.py --source jetbot --driver jetbot --device cuda:0
 python scripts/replay_log.py logs/pc_<giờ> --device cuda:0  # phát lại offline, so Guard cũ / mới
 ```
+
+Trên PC, mất dấu đến `STOPPED` hoặc mất camera/kết nối agent khoảng 1 giây sẽ đưa dashboard về `SAFE`.
+Khi kết nối trở lại, nhấn `M` để cho phép chạy tiếp. Nếu Guard đã vào `STOPPED`, chọn lại người trước.
+Log terminal ghi `STOP_REQUEST`, `STOP_SEND` và `STOP_ACK` với cùng mã lệnh. `STOP_UNCONFIRMED` nghĩa là PC
+chưa nhận xác nhận và sẽ thử gửi lại. `STOP_ACK` xác nhận agent đã nhận lệnh dừng.
 
 Mỗi lần chạy xe thật tự ghi vào `logs/`: `pc_<giờ>_robot.csv` (lệnh, bánh, pha, độ trễ),
 `_trace.csv` (Guard), `_dets.csv` (mọi box mỗi frame + khoảng cách Re-ID), `_raw.mp4` (video gốc để phát lại).
@@ -148,6 +158,73 @@ python3 -m onboard.run --mode nearest --dry-run    # baseline gần tâm ảnh
 
 Log từng frame: `logs/onboard_<thời gian>.csv`. Dòng log "frame N, X FPS" cho FPS thật:
 ghi vào `onboard.expected_fps` trong `configs/jetbot.yaml` (dùng để đổi `max_lost_seconds` ra số frame).
+
+## Nghiệm thu bản demo cuối trên Nano
+
+### 1. Chép gói demo và kiểm tra TensorRT
+
+Trên PC, lấy IP hiện tại từ OLED của xe. Mở PowerShell từ repo và thay `IP_NANO` trước khi chạy.
+
+```powershell
+$JetBot = 'jetbot@IP_NANO'
+scp .\outputs\jetbot-nano-demo.zip "${JetBot}:jetbot-nano-demo.zip"
+ssh $JetBot
+```
+
+Trên Nano, thoát chương trình lái từ PC và dừng `jetbot-follow` nếu đang chạy. Giữ agent của môn học ở cổng `8100`.
+Giải nén bản demo vào `~/jetbot_demo` để giữ bản đã cài trong `~/jetbot_follow`.
+
+```bash
+sudo systemctl stop jetbot-follow    # nếu đã cài service
+curl -fsS http://127.0.0.1:8100/health
+python3 -m zipfile -e ~/jetbot-nano-demo.zip ~/jetbot_demo
+cd ~/jetbot_demo
+
+for engine in yolov8n_pose_288x480_fp16.engine osnet_x0_5_fp16.engine; do
+    if [ -s "$HOME/jetbot_follow/models/onboard/$engine" ]; then
+        cp -n "$HOME/jetbot_follow/models/onboard/$engine" models/onboard/
+    fi
+done
+
+python3 -m onboard.check_engines
+```
+
+Nếu thiếu engine hoặc kiểm tra không in `PARITY OK`, chạy `sh onboard/build_engines.sh` rồi kiểm tra lại.
+Gói demo có ONNX và dữ liệu đối chiếu cho bước này. Nếu Nano báo thiếu `dataclasses`, xem mục [Cài đặt](#cài-đặt-một-lần).
+
+### 2. Thử với động cơ tắt
+
+```bash
+cd ~/jetbot_demo
+python3 -m onboard.run --mode guarded --dry-run --log-csv logs/demo_dry.csv
+```
+
+Đứng cách camera khoảng 1,5–2 m, cả người lọt khung. Một người giơ cả hai tay quá vai, hạ tay khi chọn xong
+và xoay chậm trong 8 giây đăng ký. Trong pha `FOLLOW`, bước lệch hẳn khỏi khung rồi quay lại. Nhấn `Ctrl+C`
+khi kết thúc để đóng log và gửi lệnh dừng. Kiểm tra có dòng `LOST` hoặc `VERIFYING` trong log, với `forward`
+và `turn` đều bằng 0. Cột `left` và `right` phải bằng 0 suốt lượt `--dry-run`.
+
+### 3. Chạy xe thật và ghi kết quả
+
+Thử trên sàn phẳng, trống, tránh mép bàn và cầu thang. Kê bánh ở lượt bật động cơ đầu tiên để kiểm tra hướng
+bánh. Khi chạy trên sàn, bố trí một người đứng cạnh công tắc nguồn. Nếu xe phản ứng bất thường, nhấn `Ctrl+C`
+hoặc tắt nguồn tại xe. Mỗi lượt đặt tên CSV riêng.
+
+```bash
+cd ~/jetbot_demo
+python3 -m onboard.run --mode guarded --log-csv logs/demo_live.csv
+```
+
+| Tình huống | Tiêu chí nghiệm thu |
+|---|---|
+| Chọn người và đăng ký | Bánh đứng yên trong `WAIT` và `ENROLL`. Xe tiến sau khi nhận đúng người trong `FOLLOW`. |
+| Mất dấu khi đang tiến | Mục tiêu bước ngang ra khỏi khung khi xe còn cách an toàn. Dòng `LOST` đầu tiên phải có `forward=0`, `turn=0`. Quay từ bên hông để đo lúc bánh thực sự dừng. |
+| Có người cắt ngang | Xe giữ mục tiêu cũ hoặc dừng. Bánh đứng yên trong lúc `VERIFYING`. Xe chỉ chạy tiếp khi xác minh lại đúng người đã chọn. |
+| Mất dấu lâu | Sau khoảng 10 giây, xe về `WAIT`, đứng yên cho đến khi có lượt giơ tay chọn người. |
+| Bám trong điều kiện demo | Ghi FPS từ dòng `frame N, X FPS`, khoảng cách khi xe dừng trước người đứng yên, và thời gian dừng từ video. Mục tiêu báo cáo là ít nhất 14 FPS và khoảng cách dừng khoảng 1 m. |
+
+Trong CSV, `forward` và `turn` là lệnh bộ điều khiển yêu cầu. `left` và `right` là lệnh bánh gần nhất mà agent
+đã nhận, nên có thể cập nhật ở dòng kế tiếp. Dùng video bên hông để xác nhận xe thật dừng và ghi thời gian đo được.
 
 ## Tự chạy khi bật nguồn
 
