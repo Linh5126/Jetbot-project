@@ -14,3 +14,9 @@ def test_full_body_boxes_clipped_and_ignored_regions_dropped():
     ]
     lines = yolo_lines(boxes, width=100, height=200)
     assert lines == ["0 0.250000 0.300000 0.500000 0.400000"]
+
+
+def test_coco_rehearsal_keeps_only_person_boxes():
+    from prepare_coco_person import person_lines
+    text = "0 0.5 0.5 0.2 0.4\n2 0.1 0.1 0.1 0.1\n10 0.3 0.3 0.1 0.1\n0 0.2 0.2 0.1 0.3\n"
+    assert person_lines(text) == ["0 0.5 0.5 0.2 0.4", "0 0.2 0.2 0.1 0.3"]

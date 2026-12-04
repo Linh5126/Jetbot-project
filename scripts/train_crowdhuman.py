@@ -19,6 +19,10 @@ Prepare the data first: python scripts/prepare_crowdhuman.py
 batch 64 (nbs) and scales weight decay to it, so the optimization matches batch-64 training. Images are
 pre-resized to 640 by prepare_crowdhuman.py (no loss at imgsz 640, much less JPEG decoding). Each epoch
 validates on a fixed 1000-image val subset (picks best.pt); the full 4370-image val runs once at the end.
+Anti-forgetting defaults (29/11): the first run (run name yolo26s: optimizer auto = AdamW lr 0.002, nothing
+frozen, CrowdHuman only) changed backbone layers 3/5/7 by 100-138 % and forgot views CrowdHuman lacks: on the
+robot replay 27/11 it followed the target 87.2 % of frames vs 96.9 % for plain COCO YOLO26s. Now: backbone
+frozen (--freeze 10), AdamW lr 0.0002, COCO person images mixed in (scripts/prepare_coco_person.py), 10 epochs.
 Measured (28/11, 5% trial): 2.2 it/s with mosaic and 8 workers, 2.8 GB VRAM -> ~14 min per epoch, ~5 h for 20.
 Close GPU-heavy apps (e.g. animated wallpapers, browsers with video) to free VRAM before training.
 """
@@ -59,10 +63,14 @@ def make_safe_copy(stop_file):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--data", default=str(ROOT / "data" / "datasets" / "crowdhuman_640" / "crowdhuman.yaml"))
+    parser.add_argument("--data", default=str(ROOT / "data" / "datasets" / "crowdhuman_640" / "crowdhuman_coco.yaml"),
+                        help="crowdhuman.yaml = CrowdHuman only (first run)")
     parser.add_argument("--model", default="yolo26s.pt", help="starting weights (COCO pretrained)")
-    parser.add_argument("--name", default="yolo26s")
-    parser.add_argument("--epochs", type=int, default=20, help="~14 min each on an RTX 3050 Laptop")
+    parser.add_argument("--name", default="yolo26s_v2", help="first run: yolo26s")
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--freeze", type=int, default=10, help="first N layers kept at COCO weights (0-9 = backbone)")
+    parser.add_argument("--optimizer", default="AdamW", help="first run: auto (became AdamW lr 0.002)")
+    parser.add_argument("--lr0", type=float, default=0.0002)
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--batch", type=int, default=8, help="RTX 3050 4 GB: 8; Ultralytics halves it on OOM")
     parser.add_argument("--workers", type=int, default=8, help="8 keeps the GPU at 85-99%% with mosaic")
@@ -107,7 +115,8 @@ def main():
         model.train(data=args.data, epochs=args.epochs, imgsz=args.imgsz, batch=args.batch,
                     workers=args.workers, project=str(out.parent), name=out.name, exist_ok=True,
                     save_period=5, single_cls=True, plots=False, fraction=args.fraction,
-                    close_mosaic=5)  # default 10 is meant for 100+ epoch runs
+                    close_mosaic=5,  # default 10 is meant for 100+ epoch runs
+                    freeze=args.freeze or None, optimizer=args.optimizer, lr0=args.lr0)
     final_val(out, args)
 
 
@@ -116,7 +125,7 @@ def final_val(out, args):
     from ultralytics import YOLO
 
     best = out / "weights" / "best.pt"
-    full = Path(args.data).with_name("crowdhuman_full.yaml")
+    full = Path(args.data).with_name("crowdhuman_full.yaml")  # CrowdHuman val either way
     metrics = YOLO(str(best)).val(data=str(full), imgsz=args.imgsz, batch=args.batch, workers=args.workers,
                                   project=str(out), name="val_full", exist_ok=True, plots=False)
     print("Full val (4370 images): mAP50 %.3f  mAP50-95 %.3f  precision %.3f  recall %.3f  weights %s"
